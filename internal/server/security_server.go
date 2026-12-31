@@ -84,9 +84,9 @@ func (s *SecurityServer) ListClamavReports(ctx context.Context, req *pb.ListClam
 	}
 
 	// Merge reports from peers
-	if s.peerPool != nil {
+	if s.peerPool != nil && !auth.PeerForwarded(ctx) {
 		authToken := extractAuthToken(ctx)
-		peerReports := s.fetchPeerReports(authToken, req)
+		peerReports := s.fetchPeerReports(ctx, authToken, req)
 		reports = append(reports, peerReports...)
 		totalCount += int32(len(peerReports)) // #nosec G115 -- value bounded by container/scan count
 	}
@@ -98,7 +98,10 @@ func (s *SecurityServer) ListClamavReports(ctx context.Context, req *pb.ListClam
 }
 
 // fetchPeerReports fetches ClamAV reports from all peers in parallel.
-func (s *SecurityServer) fetchPeerReports(authToken string, req *pb.ListClamavReportsRequest) []*pb.ClamavReport {
+func (s *SecurityServer) fetchPeerReports(ctx context.Context, authToken string, req *pb.ListClamavReportsRequest) []*pb.ClamavReport {
+	if auth.PeerForwarded(ctx) {
+		return nil
+	}
 	peers := s.peerPool.Peers()
 	if len(peers) == 0 {
 		return nil
@@ -217,9 +220,9 @@ func (s *SecurityServer) GetClamavSummary(ctx context.Context, req *pb.GetClamav
 	}
 
 	// Fetch and merge peer security summaries (federated scanning)
-	if s.peerPool != nil {
+	if s.peerPool != nil && !auth.PeerForwarded(ctx) {
 		authToken := extractAuthToken(ctx)
-		peerSummaries, peerClean, peerInfected, peerNever := s.fetchPeerSummaries(authToken)
+		peerSummaries, peerClean, peerInfected, peerNever := s.fetchPeerSummaries(ctx, authToken)
 		summaries = append(summaries, peerSummaries...)
 		cleanCount += peerClean
 		infectedCount += peerInfected
@@ -238,7 +241,10 @@ func (s *SecurityServer) GetClamavSummary(ctx context.Context, req *pb.GetClamav
 
 // fetchPeerSummaries fetches ClamAV summaries from all peers in parallel.
 // Returns merged summaries and aggregate counts.
-func (s *SecurityServer) fetchPeerSummaries(authToken string) (summaries []*pb.ClamavContainerSummary, clean, infected, never int32) {
+func (s *SecurityServer) fetchPeerSummaries(ctx context.Context, authToken string) (summaries []*pb.ClamavContainerSummary, clean, infected, never int32) {
+	if auth.PeerForwarded(ctx) {
+		return
+	}
 	peers := s.peerPool.Peers()
 	if len(peers) == 0 {
 		return
@@ -314,7 +320,7 @@ func (s *SecurityServer) TriggerClamavScan(ctx context.Context, req *pb.TriggerC
 	// Check if this container is on a peer
 	if s.peerPool != nil {
 		username := strings.TrimSuffix(req.ContainerName, "-container")
-		peer, unreachablePeers := s.peerPool.FindContainerPeer(username, authToken)
+		peer, unreachablePeers := s.peerPool.FindContainerPeerCtx(ctx, username, authToken)
 		if peer != nil {
 			// Forward scan to the peer that owns this container
 			_, err := peer.ForwardTriggerScan(authToken, req.ContainerName)
@@ -379,7 +385,7 @@ func (s *SecurityServer) InstallClamav(ctx context.Context, req *pb.InstallClama
 	// not fall through to the local lookup, which would report the box missing.
 	if s.peerPool != nil {
 		username := strings.TrimSuffix(req.GetContainerName(), "-container")
-		peer, unreachable := s.peerPool.FindContainerPeer(username, extractAuthToken(ctx))
+		peer, unreachable := s.peerPool.FindContainerPeerCtx(ctx, username, extractAuthToken(ctx))
 		if peer != nil {
 			fctx, cancel := context.WithTimeout(ctx, installForwardTimeout)
 			defer cancel()
@@ -452,16 +458,19 @@ func (s *SecurityServer) GetScanStatus(ctx context.Context, req *pb.GetScanStatu
 	}
 
 	// Merge scan status from peers
-	if s.peerPool != nil {
+	if s.peerPool != nil && !auth.PeerForwarded(ctx) {
 		authToken := extractAuthToken(ctx)
-		s.mergePeerScanStatus(authToken, resp)
+		s.mergePeerScanStatus(ctx, authToken, resp)
 	}
 
 	return resp, nil
 }
 
 // mergePeerScanStatus fetches scan job status from all peers and merges into resp.
-func (s *SecurityServer) mergePeerScanStatus(authToken string, resp *pb.GetScanStatusResponse) {
+func (s *SecurityServer) mergePeerScanStatus(ctx context.Context, authToken string, resp *pb.GetScanStatusResponse) {
+	if auth.PeerForwarded(ctx) {
+		return
+	}
 	peers := s.peerPool.Peers()
 	if len(peers) == 0 {
 		return

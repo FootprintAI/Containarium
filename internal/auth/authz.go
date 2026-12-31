@@ -51,6 +51,27 @@ const (
 	MDKeyTokenExpiry = "token_exp"
 )
 
+// PeerForwardHeader is the HTTP header a daemon sets on a request it forwards
+// to a peer backend. The grpc-gateway annotator copies a present header into
+// MDKeyPeerForward, so the receiving daemon can suppress its own peer fan-out
+// and reciprocal static peers cannot loop (#4869).
+const (
+	PeerForwardHeader = "X-Containarium-Peer-Forward"
+	MDKeyPeerForward  = "x-containarium-peer-forward"
+)
+
+// PeerForwarded reports whether ctx carries the marker that a peer daemon
+// forwarded this request. Handlers use it to keep the forwarded call local
+// instead of fanning out to their own peers again. Nil/background contexts
+// have no marker.
+func PeerForwarded(ctx context.Context) bool {
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return false
+	}
+	return len(md.Get(MDKeyPeerForward)) > 0
+}
+
 // RoleAdmin is the role granted to operator / system tokens. Holders
 // bypass per-tenant subject checks (see AuthorizeTenant). Issued by
 // `containarium token generate --roles admin`.

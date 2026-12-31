@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
 
@@ -271,5 +273,122 @@ func TestSkippedPeerReason(t *testing.T) {
 	}
 	if got := skippedPeerReason(&PeerClient{ID: "backend-b", static: true}); strings.Contains(strings.ToLower(got), "sentinel") {
 		t.Errorf("skippedPeerReason(static) = %q, must not name the sentinel", got)
+	}
+}
+
+// #4869: a JSON error response (the startup listener's 503 body) must be
+// reported as unreachable, not decoded as an empty container list.
+func TestStaticPeer_HTTP503JSONErrorIsUnreachable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"daemon is starting","code":503}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	pool := NewPeerPool("local-vm", "", []string{"backend-b=" + srv.Listener.Addr().String()}, "")
+
+	containers, unreachable := pool.ListContainers("")
+	if len(containers) != 0 {
+		t.Fatalf("ListContainers returned %d containers for a 503 JSON error, want 0", len(containers))
+	}
+	if len(unreachable) != 1 || unreachable[0].BackendID != "backend-b" {
+		t.Fatalf("ListContainers unreachable = %+v, want backend-b", unreachable)
+	}
+	if !strings.Contains(unreachable[0].Reason, "503") {
+		t.Errorf("unreachable reason %q does not report the HTTP 503", unreachable[0].Reason)
+	}
+
+	peer, unreachable := pool.FindContainerPeer("alice", "")
+	if peer != nil {
+		t.Fatalf("FindContainerPeer found %v on a 503 JSON error", peer)
+	}
+	if len(unreachable) != 1 || !strings.Contains(unreachable[0].Reason, "503") {
+		t.Fatalf("FindContainerPeer unreachable = %+v, want backend-b with HTTP 503", unreachable)
+	}
+
+	s := localNoBoxServer(t)
+	s.peerPool = pool
+	list, err := s.ListContainers(staticPeerAdminCtx(), &pb.ListContainersRequest{})
+	if err != nil {
+		t.Fatalf("ListContainers: %v", err)
+	}
+	if len(list.UnreachableBackends) != 1 || !strings.Contains(list.UnreachableBackends[0].GetReason(), "503") {
+		t.Fatalf("unreachable_backends = %+v, want backend-b with HTTP 503", list.UnreachableBackends)
+	}
+}
+
+// #4869: a probe that started before BootstrapPKI replaced the static client
+// must not overwrite the replacement's health.
+func TestStaticPeer_ProbeResultIgnoredWhenClientReplaced(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startedOnce sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			startedOnce.Do(func() { close(started) })
+			<-release
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"healthy"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	pool := NewPeerPool("local-vm", "", []string{"backend-b=" + srv.Listener.Addr().String()}, "")
+	old := pool.Get("backend-b")
+	if old == nil {
+		t.Fatal("static peer backend-b is not in the pool")
+	}
+	done := make(chan struct{})
+	go func() {
+		pool.probeStaticPeers(context.Background())
+		close(done)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("static peer probe did not start")
+	}
+
+	replacement := &PeerClient{ID: old.ID, Addr: old.Addr, static: true, client: srv.Client()}
+	pool.mu.Lock()
+	pool.peers[old.ID] = replacement
+	pool.mu.Unlock()
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("static peer probe did not finish")
+	}
+	if healthy, _ := pool.HealthOf(replacement); healthy {
+		t.Fatal("the replaced client was marked healthy by the stale probe")
+	}
+	if healthy, _ := pool.HealthOf(old); healthy {
+		t.Fatal("the replaced-away client was marked healthy by its stale probe")
+	}
+}
+
+// #4869: a recovered static peer is used on the next lookup without waiting
+// for another probe.
+func TestStaticPeer_FindRecoversOnNextRequest(t *testing.T) {
+	stub := &staticPeerStub{}
+	srv := httptest.NewServer(stub.handler())
+	t.Cleanup(srv.Close)
+
+	pool := NewPeerPool("local-vm", "", []string{"backend-b=" + srv.Listener.Addr().String()}, "")
+	peer, unreachable := pool.FindContainerPeer("alice", "")
+	if peer != nil || len(unreachable) != 1 {
+		t.Fatalf("FindContainerPeer while down = (%v, %+v), want (nil, one unreachable peer)", peer, unreachable)
+	}
+
+	stub.up.Store(true)
+	peer, unreachable = pool.FindContainerPeer("alice", "")
+	if peer == nil || peer.ID != "backend-b" {
+		t.Fatalf("FindContainerPeer after recovery = (%v, %+v), want backend-b", peer, unreachable)
+	}
+	if len(unreachable) != 0 {
+		t.Errorf("unreachable after recovery = %+v, want none", unreachable)
 	}
 }

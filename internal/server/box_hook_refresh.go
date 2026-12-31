@@ -237,7 +237,7 @@ func (s *ContainerServer) refreshBoxHookOnPeer(ctx context.Context, req *pb.Refr
 		return nil, notFound
 	}
 	authToken := extractAuthToken(ctx)
-	peer, unreachable := s.peerPool.FindContainerPeer(username, authToken)
+	peer, unreachable := s.peerPool.FindContainerPeerCtx(ctx, username, authToken)
 	if peer == nil {
 		if len(unreachable) > 0 {
 			return nil, status.Errorf(codes.Unavailable, "cannot find box %q: %d backend(s) unreachable", username, len(unreachable))

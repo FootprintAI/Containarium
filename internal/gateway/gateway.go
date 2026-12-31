@@ -1250,6 +1250,12 @@ func annotateContext(ctx context.Context, req *http.Request) metadata.MD {
 		// skips writing a second row for the same request.
 		audit.GatewayForwardMDKey, "1",
 	)
+	if req.Header.Get(auth.PeerForwardHeader) != "" {
+		// A peer daemon forwarded this call. Keep the receiving daemon local:
+		// fanning out again would bounce between reciprocal static peers
+		// (#4869).
+		md.Set(auth.MDKeyPeerForward, "1")
+	}
 	if username, ok := auth.UsernameFromContext(ctx); ok && username != "" {
 		md.Set(auth.MDKeyUsername, username)
 	}

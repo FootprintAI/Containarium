@@ -53,7 +53,7 @@ func (s *ContainerServer) DebugContainer(ctx context.Context, req *pb.DebugConta
 	// "missing" against this host's (irrelevant) host-user/sshd state.
 	if resp.ContainerState == "missing" && s.peerPool != nil {
 		authToken := extractAuthToken(ctx)
-		peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
+		peer, unreachablePeers := s.peerPool.FindContainerPeerCtx(ctx, req.Username, authToken)
 		if peer != nil {
 			if body, err := peer.ForwardDebugContainer(authToken, req.Username); err == nil {
 				var peerResp pb.DebugContainerResponse

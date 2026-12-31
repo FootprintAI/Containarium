@@ -83,8 +83,8 @@ func (s *ContainerServer) olderBoxBackends(rec *forwardedCreation) []string {
 // otherPeersListing returns the peers other than target that list username's
 // box. target is not listed: its box is the create's own. A peer that cannot be
 // listed is left out.
-func (s *ContainerServer) otherPeersListing(authToken, username, target string) []string {
-	containers, _ := s.peerPool.listContainersExcept(authToken, target)
+func (s *ContainerServer) otherPeersListing(ctx context.Context, authToken, username, target string) []string {
+	containers, _ := s.peerPool.listContainersExceptCtx(ctx, authToken, target)
 	var ids []string
 	for _, c := range containers {
 		if c.Name == username+"-container" {
@@ -208,6 +208,9 @@ func (s *ContainerServer) olderThanCreate(rec *forwardedCreation, atLoad []strin
 // create (#4615). The record is dropped once the box has settled or the peer no
 // longer has it; a failed create keeps it, so every poll reads the cause.
 func (s *ContainerServer) forwardedCreationState(ctx context.Context, username string) (c *pb.Container, unanswered string) {
+	if auth.PeerForwarded(ctx) {
+		return nil, ""
+	}
 	rec := s.loadForwardedCreation(username)
 	if rec == nil || s.peerPool == nil {
 		return nil, ""

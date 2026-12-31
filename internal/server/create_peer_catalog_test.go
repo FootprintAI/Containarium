@@ -187,3 +187,61 @@ func TestCreateContainer_DryRunBoundForAPeerChecksThePeerCatalog(t *testing.T) {
 }
 
 var _ = context.Background
+
+// #4869: a dry run bound for a static peer whose stack catalog cannot be read
+// must fail, not return a success claiming the stack was validated. The real
+// create stays eligible for forwarding.
+func TestCreateContainer_DryRunStaticPeerCatalogReadFailureIsNotValidated(t *testing.T) {
+	peer := newFakePeerDaemon(t, "nodejs")
+	peer.catalogCode = http.StatusServiceUnavailable
+	pool := NewPeerPool("local", "", []string{"remote=" + peer.srv.Listener.Addr().String()}, "")
+	srv := &ContainerServer{peerPool: pool}
+
+	_, err := createVia(t, srv, &pb.CreateContainerRequest{
+		Username: "alice", BackendId: "remote", Stack: "nodejs", DryRun: true,
+	})
+	if err == nil {
+		t.Fatal("dry run succeeded although the static peer's stack catalog could not be read")
+	}
+	if status.Code(err) != codes.Unavailable {
+		t.Errorf("dry run error code = %v, want Unavailable: %v", status.Code(err), err)
+	}
+	for _, want := range []string{"stack", "remote"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q should mention %q", err, want)
+		}
+	}
+
+	resp, err := createVia(t, srv, &pb.CreateContainerRequest{
+		Username: "alice", BackendId: "remote", Stack: "nodejs",
+	})
+	if err != nil {
+		t.Fatalf("real create was blocked by the unreadable static peer catalog: %v", err)
+	}
+	if resp == nil {
+		t.Fatal("real create returned no response")
+	}
+	if got := peer.createsSeen(); len(got) != 1 || got[0] != "nodejs" {
+		t.Fatalf("peer creates = %v, want exactly one create for nodejs", got)
+	}
+}
+
+// #4869: an empty peer catalog cannot validate a stack; the dry-run message
+// must say so instead of claiming the peer's catalog checked it.
+func TestCreateContainer_DryRunEmptyPeerCatalogDoesNotClaimValidation(t *testing.T) {
+	peer := newFakePeerDaemon(t)
+	srv := serverWithPeer(peer)
+
+	resp, err := createVia(t, srv, &pb.CreateContainerRequest{
+		Username: "alice", Pool: "gpu", Stack: "nodejs", DryRun: true,
+	})
+	if err != nil {
+		t.Fatalf("dry run with an empty peer catalog: %v", err)
+	}
+	if !strings.Contains(resp.GetMessage(), "could not be validated") {
+		t.Errorf("message %q should say the stack could not be validated against the catalog", resp.GetMessage())
+	}
+	if strings.Contains(resp.GetMessage(), "Validated by this daemon, and the stack against") {
+		t.Errorf("message %q still claims the stack was validated", resp.GetMessage())
+	}
+}

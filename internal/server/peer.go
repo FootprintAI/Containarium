@@ -684,7 +684,7 @@ func (p *PeerPool) probeStaticPeers(ctx context.Context) {
 	}
 
 	type probeResult struct {
-		id  string
+		pc  *PeerClient
 		err error
 	}
 	results := make(chan probeResult, len(peers))
@@ -693,7 +693,7 @@ func (p *PeerPool) probeStaticPeers(ctx context.Context) {
 		wg.Add(1)
 		go func(pc *PeerClient) {
 			defer wg.Done()
-			results <- probeResult{id: pc.ID, err: pc.probeHealth(ctx)}
+			results <- probeResult{pc: pc, err: pc.probeHealth(ctx)}
 		}(pc)
 	}
 	wg.Wait()
@@ -703,9 +703,9 @@ func (p *PeerPool) probeStaticPeers(ctx context.Context) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for res := range results {
-		pc := p.peers[res.id]
-		if pc == nil || !pc.static {
-			continue // removed or replaced while the probe ran
+		pc := p.peers[res.pc.ID]
+		if pc == nil || !pc.static || pc != res.pc {
+			continue // removed or replaced (e.g. BootstrapPKI) while the probe ran
 		}
 		wasHealthy := pc.Healthy
 		pc.Healthy = res.err == nil
@@ -1196,12 +1196,30 @@ type UnreachablePeer struct {
 // containers" instead of the two looking identical (#1902).
 // Each container gets a backend_id field set to the peer's ID.
 func (p *PeerPool) ListContainers(authToken string) ([]incus.ContainerInfo, []UnreachablePeer) {
-	return p.listContainersExcept(authToken, "")
+	return p.ListContainersCtx(context.Background(), authToken)
+}
+
+// ListContainersCtx is ListContainers bounded by ctx. A peer-forwarded request
+// keeps its fan-out local: it asks no peers and reports none unreachable, so
+// reciprocal static peers cannot loop (#4869).
+func (p *PeerPool) ListContainersCtx(ctx context.Context, authToken string) ([]incus.ContainerInfo, []UnreachablePeer) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return p.listContainersExceptCtx(ctx, authToken, "")
 }
 
 // listContainersExcept is ListContainers without the peer skipID: that peer is
 // neither asked nor reported unreachable.
 func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.ContainerInfo, []UnreachablePeer) {
+	return p.listContainersExceptCtx(context.Background(), authToken, skipID)
+}
+
+// listContainersExceptCtx is listContainersExcept with a caller context.
+func (p *PeerPool) listContainersExceptCtx(ctx context.Context, authToken, skipID string) ([]incus.ContainerInfo, []UnreachablePeer) {
+	if auth.PeerForwarded(ctx) {
+		return nil, nil
+	}
 	peers := slices.DeleteFunc(p.Peers(), func(pc *PeerClient) bool { return pc.ID == skipID })
 	if len(peers) == 0 {
 		return nil, nil
@@ -1228,7 +1246,7 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 		wg.Add(1)
 		go func(pc *PeerClient) {
 			defer wg.Done()
-			containers, err := pc.fetchContainers(authToken)
+			containers, err := pc.fetchContainersCtx(ctx, authToken)
 			if err != nil {
 				log.Printf("[peers] failed to list containers from %s: %v", pc.ID, err)
 				results <- result{peerID: pc.ID, err: err}
@@ -1257,16 +1275,27 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 
 // fetchContainers fetches containers from a single peer.
 func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, error) {
+	return pc.fetchContainersCtx(context.Background(), authToken)
+}
+
+// fetchContainersCtx is fetchContainers bounded by ctx (with the 10s per-peer
+// budget applied on top). It marks the request as peer-forwarded so the
+// receiving daemon does not fan out to its own peers. A non-200 answer is an
+// error, never an empty list: the startup listener and gRPC-gateway answer
+// 503/4xx with a JSON error body, which would otherwise decode as zero
+// containers and make the peer silently disappear (#4869).
+func (pc *PeerClient) fetchContainersCtx(ctx context.Context, authToken string) ([]incus.ContainerInfo, error) {
 	// Addr includes proxy path, e.g. "10.130.0.13:8888/peer/tunnel-node-a-gpu"
 	url := fmt.Sprintf("%s://%s/v1/containers", pc.urlScheme(), pc.address())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set(auth.PeerForwardHeader, "1")
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
@@ -1280,6 +1309,9 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 	body, err := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("peer returned status %d", resp.StatusCode)
 	}
 
 	var data struct {
@@ -1391,6 +1423,7 @@ func (pc *PeerClient) ForwardCreateContainer(authToken string, pbReq *pb.CreateC
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(auth.PeerForwardHeader, "1")
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
@@ -1462,6 +1495,7 @@ func (pc *PeerClient) ForwardRequestCtx(ctx context.Context, method, path, authT
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	req.Header.Set(auth.PeerForwardHeader, "1")
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
@@ -1715,9 +1749,26 @@ func (pc *PeerClient) ForwardContainerTraffic(authToken string, path string) ([]
 // distinction report a container as gone when its backend is merely
 // unreachable right now).
 func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, []UnreachablePeer) {
+	return pp.FindContainerPeerCtx(context.Background(), username, authToken)
+}
+
+// FindContainerPeerCtx is FindContainerPeer bounded by ctx. Candidates are
+// queried concurrently, and the first peer that lists the container wins and
+// cancels the remaining requests, so a nonresponding static peer cannot delay
+// a lookup ahead of a reachable match (#4869). A peer-forwarded request keeps
+// the lookup local: it returns no peer and no unreachable entry.
+func (pp *PeerPool) FindContainerPeerCtx(ctx context.Context, username, authToken string) (*PeerClient, []UnreachablePeer) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if auth.PeerForwarded(ctx) {
+		return nil, nil
+	}
 	containerName := username + "-container"
 	var unreachable []UnreachablePeer
-	for _, peer := range pp.Peers() {
+	peers := pp.Peers()
+	candidates := make([]*PeerClient, 0, len(peers))
+	for _, peer := range peers {
 		if !pp.peerCallable(peer) {
 			log.Printf("[FindContainerPeer] skipping unhealthy peer %s", peer.ID)
 			unreachable = append(unreachable, UnreachablePeer{
@@ -1726,18 +1777,47 @@ func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, 
 			})
 			continue
 		}
-		containers, err := peer.fetchContainers(authToken)
-		if err != nil {
-			log.Printf("[FindContainerPeer] peer %s fetchContainers failed: %v", peer.ID, err)
+		candidates = append(candidates, peer)
+	}
+	if len(candidates) == 0 {
+		return nil, unreachable
+	}
+
+	lookupCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type lookupResult struct {
+		peer       *PeerClient
+		containers []incus.ContainerInfo
+		err        error
+	}
+	results := make(chan lookupResult, len(candidates))
+	for _, peer := range candidates {
+		go func(pc *PeerClient) {
+			containers, err := pc.fetchContainersCtx(lookupCtx, authToken)
+			results <- lookupResult{peer: pc, containers: containers, err: err}
+		}(peer)
+	}
+
+	for pending := len(candidates); pending > 0; pending-- {
+		var res lookupResult
+		select {
+		case <-lookupCtx.Done():
+			return nil, unreachable
+		case res = <-results:
+		}
+		if res.err != nil {
+			log.Printf("[FindContainerPeer] peer %s fetchContainers failed: %v", res.peer.ID, res.err)
 			unreachable = append(unreachable, UnreachablePeer{
-				BackendID: peer.ID,
-				Reason:    fmt.Sprintf("peer fetch failed: %v", err),
+				BackendID: res.peer.ID,
+				Reason:    fmt.Sprintf("peer fetch failed: %v", res.err),
 			})
 			continue
 		}
-		for _, c := range containers {
+		for _, c := range res.containers {
 			if c.Name == containerName {
-				return peer, unreachable
+				cancel()
+				return res.peer, unreachable
 			}
 		}
 	}
