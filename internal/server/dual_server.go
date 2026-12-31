@@ -3626,6 +3626,13 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		go ds.notifyServer.RunNotifyWatcher(ctx)
 	}
 	ds.credentialWatch.start(ctx)
+	// Tenant accounts may not reach the host's loopback or the cloud metadata
+	// address over SSH forwarding, unless the host opted out. Not on the
+	// Kubernetes backend, which has no host accounts for tenants. Runs beside
+	// startup: a held account lock must not delay serving.
+	if ds.containerServer != nil && ds.containerServer.boxes().Kind() != box.KindK8s {
+		go applyTenantLoopbackDefault()
+	}
 	// Register this primary with the sentinel (no-op if --public-hostname is unset).
 	runPrimaryRegistration(ctx, PrimaryRegisterConfig{
 		SentinelURL:       ds.config.SentinelURL,

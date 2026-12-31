@@ -65,8 +65,13 @@ still flow; UDP and ProxyJump to container addresses are not affected.
 Unix-socket forwarding (streamlocal) is outside an IP rule and not covered.
 
 Sessions that logged in before their account joined the group are covered once
-they reconnect. Not run by enrollment: apply it on a host you can reach another
-way, then check that tenants can still connect and ssh -R forwards still work.
+they reconnect. This is ON BY DEFAULT: the daemon applies it at every start and
+installs the boot unit.
+
+--disable opts this host out: it writes ` + hostharden.TenantLoopbackOptOutPath + `,
+removes the rules and the boot unit, and the daemon leaves them off. While that
+file exists this command changes nothing. --enable removes it and applies the
+block again.
 A metadata rule that cannot be inserted, or IPv6 on lo that cannot be covered
 (loopback or metadata), is a WARNING and a non-zero exit; the rules that did
 go in stay in place and every account still joins the group. Hosts that ran
@@ -75,8 +80,29 @@ an earlier version need a re-run to pick up the metadata rules.
 rule is in place.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if hostHardenDisable {
+			if err := hostharden.DisableTenantLoopbackBlock(); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "✓ tenant loopback and metadata block disabled on this host (%s)\n", hostharden.TenantLoopbackOptOutPath)
+			return nil
+		}
+		if hostHardenEnable {
+			if err := hostharden.EnableTenantLoopbackBlock(); err != nil {
+				return err
+			}
+		}
+		optedOut, err := hostharden.TenantLoopbackOptedOut()
+		if err != nil {
+			return err
+		}
+		if optedOut {
+			fmt.Fprintf(cmd.OutOrStdout(), "note: this host has opted out (%s); nothing changed. Use --enable to turn the block back on.\n", hostharden.TenantLoopbackOptOutPath)
+			return nil
+		}
 		block := func() (hostharden.BlockResult, error) { return hostharden.BlockTenantLoopback(hostHardenXtablesWait) }
-		return runBlockTenantLoopback(cmd.OutOrStdout(), hostHardenPersist, block, func() error {
+		// --enable restores the default, which includes the boot unit.
+		return runBlockTenantLoopback(cmd.OutOrStdout(), hostHardenPersist || hostHardenEnable, block, func() error {
 			bin, err := os.Executable()
 			if err != nil {
 				return fmt.Errorf("resolve this binary's path for the boot unit: %w", err)
@@ -113,6 +139,8 @@ func runBlockTenantLoopback(out io.Writer, persist bool, block func() (hostharde
 
 var (
 	hostHardenPersist     bool
+	hostHardenDisable     bool
+	hostHardenEnable      bool
 	hostHardenXtablesWait int
 )
 
@@ -122,6 +150,12 @@ func init() {
 	hostHardenCmd.AddCommand(hostHardenBlockTenantLoopbackCmd)
 	hostHardenBlockTenantLoopbackCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,
 		"also install and enable the boot unit that re-applies the loopback and metadata rules after a reboot")
+	hostHardenBlockTenantLoopbackCmd.Flags().BoolVar(&hostHardenDisable, "disable", false,
+		"opt this host out: remove the rules and boot unit and keep the daemon from re-applying them")
+	hostHardenBlockTenantLoopbackCmd.Flags().BoolVar(&hostHardenEnable, "enable", false,
+		"undo --disable and apply the block again")
+	hostHardenBlockTenantLoopbackCmd.MarkFlagsMutuallyExclusive("disable", "enable")
+	hostHardenBlockTenantLoopbackCmd.MarkFlagsMutuallyExclusive("disable", "persist")
 	hostHardenBlockTenantLoopbackCmd.Flags().IntVar(&hostHardenXtablesWait, "xtables-wait", hostharden.DefaultXtablesWait,
 		"seconds each iptables call waits for the xtables lock (the boot unit passes a longer wait)")
 	hostHardenBlockMetadataCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,
