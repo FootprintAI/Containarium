@@ -1,14 +1,17 @@
 package hostharden
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The bridge limit: what a box may reach on the host itself.
@@ -76,7 +79,8 @@ var bridgeTools = []bridgeTool{
 }
 
 // LimitBridge lets traffic arriving on bridge reach only DHCP and gatewayPort
-// on the host over IPv4, and drops all IPv6 arriving on it. Each address
+// on the host over IPv4, and drops all IPv6 arriving on it for the host or
+// beyond it (not between two boxes on the bridge). Each address
 // family is applied in one commit, so there is no moment with half the rules.
 // Running it again replaces its own rules and puts them back at the top. DNS
 // on the bridge is refused, so boxes no longer resolve names through the host.
@@ -205,7 +209,19 @@ func restore(run runner, tool string, lines []string, xtWait int) error {
 // Do not call it from the boot unit: that runs before Incus, and asking Incus
 // anything there would wait for a service that is waiting for the unit.
 func CheckBridgeLimitHost(bridge string) error {
-	return checkBridgeLimitHost(timeoutRunner(probeTimeout), "/sys", bridge)
+	return checkBridgeLimitHost(stdoutRunner(probeTimeout), "/sys", bridge)
+}
+
+// stdoutRunner is a runner with a deadline that returns standard output only,
+// so a notice a tool prints on standard error cannot spoil the JSON it returns.
+func stdoutRunner(timeout time.Duration) runner {
+	return func(name string, args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- called with constant arguments only
+		cmd.WaitDelay = probeWaitDelay
+		return cmd.Output()
+	}
 }
 
 func checkBridgeLimitHost(run runner, sysRoot, bridge string) error {
@@ -265,7 +281,7 @@ ExecStart=%[1]s hostharden limit-bridge --at-boot --gateway-port %[3]d %[2]s
 RemainAfterExit=yes
 TimeoutStartSec=180
 Restart=on-failure
-RestartSec=5
+RestartSec=30
 
 [Install]
 WantedBy=multi-user.target
@@ -293,7 +309,9 @@ func removeBridgeLimitUnit(run runner, path, bridge string) error {
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if out, err := run("systemctl", "disable", bridgeLimitUnit(bridge)); err != nil {
+	// --now also ends a unit that is waiting to retry, which could otherwise
+	// put the rules back after they are removed.
+	if out, err := run("systemctl", "disable", "--now", bridgeLimitUnit(bridge)); err != nil {
 		return fmt.Errorf("systemctl disable: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	if err := os.Remove(path); err != nil {

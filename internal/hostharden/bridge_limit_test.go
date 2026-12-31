@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeTables records every call and the content of each restore file, which is
@@ -227,12 +228,19 @@ func TestRemoveBridgeLimitUnit(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("unit file still there: %v", err)
 	}
-	want := "systemctl disable containarium-bridge-limit-incusbr0.service\nsystemctl daemon-reload"
+	want := "systemctl disable --now containarium-bridge-limit-incusbr0.service\nsystemctl daemon-reload"
 	if got := strings.Join(f.calls, "\n"); got != want {
 		t.Errorf("calls:\n%s\nwant:\n%s", got, want)
 	}
 	if err := removeBridgeLimitUnit(f.run, path, "../x"); err == nil {
 		t.Error("a bad bridge name must be refused")
+	}
+}
+
+func TestStdoutRunner_LeavesOutStandardError(t *testing.T) {
+	out, err := stdoutRunner(5*time.Second)("sh", "-c", "echo notice >&2; echo '{}'")
+	if err != nil || strings.TrimSpace(string(out)) != "{}" {
+		t.Errorf("out = %q, err = %v; want {} only", out, err)
 	}
 }
 

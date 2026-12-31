@@ -121,15 +121,15 @@ var hostHardenLimitBridgeCmd = &cobra.Command{
 	Long: `For a dedicated host whose boxes should reach the model gateway and nothing
 else on the host. Puts a firewall chain on <bridge> that accepts, from the
 bridge to any address of this host, DHCP, --gateway-port and replies to
-connections the host opened, and drops the rest. All IPv6 arriving on the
-bridge is dropped, to the host and through it.
+connections the host opened, and drops the rest. All IPv6 from the bridge to
+the host or through it is dropped.
 
 Boxes can no longer resolve names through the host, so set the box up first;
 a recipe that installs packages fails on a box created later. The limit covers
 everything on the bridge, including the daemon's own service containers, so do
-not use it on a host that serves public routes or other tenants. Traffic to
-other hosts, or between machines on the bridge, is not touched over IPv4;
-that is the egress policy's job (containarium network-policy).
+not use it on a host that serves public routes or other tenants. Two things are
+not touched: IPv4 to other hosts, which is the egress policy's job
+(containarium network-policy), and traffic between two boxes on the bridge.
 
 Needs iptables and ip6tables, and Incus's nftables firewall driver.
 Running it again replaces its own rules and moves them back to the top.

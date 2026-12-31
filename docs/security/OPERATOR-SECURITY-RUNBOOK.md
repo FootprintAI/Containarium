@@ -1262,8 +1262,8 @@ sudo containarium hostharden limit-bridge --gateway-port 8080 --persist incusbr0
 ```
 
 From the bridge, only DHCP, that port and replies to connections the host opened
-are accepted, on every address the host has. All IPv6 arriving on the bridge is
-dropped. `--persist` adds a boot unit; `--remove` takes out the rules and the unit.
+are accepted, on every address the host has. All IPv6 from the bridge to the host or
+through it is dropped. `--persist` adds a boot unit; `--remove` takes out the rules and the unit.
 
 - Boxes no longer resolve names through the host. Install what a box needs first,
   and give it the gateway by address, not by name. A recipe that installs packages
@@ -1277,8 +1277,8 @@ dropped. `--persist` adds a boot unit; `--remove` takes out the rules and the un
   firewall driver. The command refuses to run without that driver.
 - The allowed port serves the daemon's whole HTTP API, not only the gateway;
   authentication on that API still decides what a box can do with it.
-- It does not limit IPv4 traffic to other hosts, or to other containers on the same
-  bridge. Keep the network policy, and check
+- It does not limit IPv4 traffic to other hosts, or any traffic between two containers
+  on the same bridge, IPv6 included. Keep the network policy, and check
   with `containarium network-policy status` that it is enforcing.
 - Run it again after another tool changes or reloads the firewall: it puts its rules
   back at the top. Nothing watches for this.
