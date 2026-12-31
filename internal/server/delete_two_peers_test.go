@@ -24,6 +24,7 @@ type boxPeer struct {
 	has     bool
 	created pb.ContainerState // what a create answers; UNSPECIFIED: CREATING
 	list    string            // when set, the list answer instead of its own box
+	listErr int               // when set, the status a list is answered with
 	deletes int
 	lost    bool // a delete removes the box and its answer is lost
 	// refuseDelete, when set, is what a delete is answered with; the box stays.
@@ -52,6 +53,9 @@ func (p *boxPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(body)
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/containers":
 		switch {
+		case p.listErr != 0:
+			w.WriteHeader(p.listErr)
+			_, _ = w.Write([]byte(`{"code":2,"message":"no list"}`))
 		case p.list != "":
 			_, _ = w.Write([]byte(p.list))
 		case p.has:
@@ -255,6 +259,42 @@ func TestDeleteContainer_RefusedWhileTheCreatesPeerIsDownAndAnotherListsABox(t *
 		}
 	}
 	wantSent(t, a, b, 0, 0)
+}
+
+// A peer that answers its list with an error has not said that it has no box.
+// The operations that look a box up on the peers first go on as before, or a
+// peer that refuses every call would stop them for this daemon's own boxes.
+func TestAPeerThatAnswersItsListWithAnError(t *testing.T) {
+	for _, code := range []int{http.StatusInternalServerError, http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			h, a, b := boxPeersHost(t)
+			createAlice(t, h.s, "b")
+			a.mu.Lock()
+			a.has = true // appears after the create, so it is not known to be older
+			a.mu.Unlock()
+			b.mu.Lock()
+			b.listErr = code
+			b.mu.Unlock()
+
+			for i := 0; i < 2; i++ {
+				if _, err := h.s.GetContainer(asyncCreateCtx(context.Background()), &pb.GetContainerRequest{Username: "alice"}); err != nil {
+					t.Errorf("read: %v", err)
+				}
+				if err := deleteAlice(h.s); err == nil || !strings.Contains(err.Error(), `"a"`) || !strings.Contains(err.Error(), `"b"`) {
+					t.Errorf("delete: err = %v, want a refusal naming both backends", err)
+				}
+			}
+			wantSent(t, a, b, 0, 0)
+
+			list, err := h.s.ListContainers(asyncCreateCtx(context.Background()), &pb.ListContainersRequest{})
+			if err != nil || len(list.GetContainers()) != 1 || len(list.GetUnreachableBackends()) != 1 {
+				t.Errorf("list = %v, %v; want a's box and b as unreachable", list, err)
+			}
+			if u, err := h.s.peerPool.PeerTerminalURL("bob", ""); u != "" || err != nil {
+				t.Errorf("terminal of a box no peer lists: %q, %v; want it left to this daemon", u, err)
+			}
+		})
+	}
 }
 
 // Nothing ties the user to the peer that is down: the delete goes ahead, and

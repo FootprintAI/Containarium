@@ -1061,7 +1061,10 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 		wg.Add(1)
 		go func(pc *PeerClient) {
 			defer wg.Done()
-			containers, err := pc.fetchContainers(authToken)
+			containers, code, err := pc.fetchContainersStatus(authToken)
+			if err == nil && code != http.StatusOK {
+				err = fmt.Errorf("answered with status %d", code)
+			}
 			if err != nil {
 				log.Printf("[peers] failed to list containers from %s: %v", pc.ID, err)
 				results <- result{peerID: pc.ID, err: err}
@@ -1092,13 +1095,25 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 // own, and not one it got from a peer of its own. A daemon passes a peer's box
 // on with a backend id and without a creation time (fetchContainers drops it);
 // its own has a time, or, for a create that is in flight or failed, no backend
-// id. Daemons of any version do so.
+// id. A daemon that predates backend_id can differ in one case: a box it read
+// through its record of a forwarded create keeps its time, and looks like its own.
+// A Kubernetes daemon lists its own boxes without a time, so they look passed on.
 func ownedByListingPeer(backendID string, createdAt int64) bool {
 	return backendID == "" || createdAt > 0
 }
 
 // fetchContainers fetches containers from a single peer.
+//
+// The status is not checked: a JSON error body reads as an empty list. Terminal
+// and ClamAV requests look on the peers before this daemon, so a peer that
+// answers every call with 401 must not fail them.
 func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, error) {
+	containers, _, err := pc.fetchContainersStatus(authToken)
+	return containers, err
+}
+
+// fetchContainersStatus is fetchContainers with the answer's HTTP status.
+func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.ContainerInfo, int, error) {
 	// Addr includes proxy path, e.g. "10.130.0.13:8888/peer/tunnel-node-a-gpu"
 	url := fmt.Sprintf("%s://%s/v1/containers", pc.urlScheme(), pc.address())
 
@@ -1107,7 +1122,7 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
@@ -1115,13 +1130,13 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 
 	resp, err := pc.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 
 	body, err := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	var data struct {
@@ -1151,7 +1166,7 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 		} `json:"containers"`
 	}
 	if err := json.Unmarshal(body, &data); err != nil {
-		return nil, fmt.Errorf("parse error: %w", err)
+		return nil, resp.StatusCode, fmt.Errorf("parse error: %w", err)
 	}
 
 	containers := make([]incus.ContainerInfo, 0, len(data.Containers))
@@ -1192,7 +1207,7 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 			ProvisioningWarnings: incus.BoundProvisioningWarnings(c.ProvisioningWarnings),
 		})
 	}
-	return containers, nil
+	return containers, resp.StatusCode, nil
 }
 
 // ForwardCreateContainer forwards a create container request to a specific peer.
