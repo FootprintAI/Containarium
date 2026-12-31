@@ -38,7 +38,7 @@ func TestRunGitHubUpgrade_MalformedTagMakesNoRequest(t *testing.T) {
 
 	for _, tag := range malformedUpgradeTags {
 		// allowDowngrade does not relax the format check.
-		if changed, err := runGitHubUpgrade(context.Background(), binaryPath, tag, false, true); err == nil || changed {
+		if changed, err := runGitHubUpgrade(context.Background(), binaryPath, "", tag, false, true); err == nil || changed {
 			t.Errorf("tag %q: changed=%v err=%v, want a refusal", tag, changed, err)
 		}
 	}
@@ -86,7 +86,7 @@ func TestRunGitHubUpgrade_LatestIsResolvedThenValidated(t *testing.T) {
 			binaryPath := filepath.Join(t.TempDir(), "containariumd")
 			writeExecutable(t, binaryPath, "#!/bin/sh\necho old\n")
 
-			changed, err := runGitHubUpgrade(context.Background(), binaryPath, "latest", false, false)
+			changed, err := runGitHubUpgrade(context.Background(), binaryPath, "", "latest", false, false)
 			if changed != tc.wantChanged || (err == nil) != tc.wantChanged {
 				t.Fatalf("changed=%v err=%v, want changed=%v", changed, err, tc.wantChanged)
 			}

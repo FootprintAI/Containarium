@@ -40,8 +40,8 @@ const githubUpgradeBinaryName = "containariumd-linux-amd64"
 // after a successful GitHub-direct binary swap, mirroring the tail of
 // AutoUpdater.checkAndUpdate. A package var (not a plain call) so tests can
 // stub out the real systemctl/watchdog side effects — see github_upgrade_test.go.
-var restartAfterGitHubSwap = func(binaryPath string) {
-	(&AutoUpdater{binaryPath: binaryPath}).launchWatchdog()
+var restartAfterGitHubSwap = func(binaryPath, healthURL string) {
+	(&AutoUpdater{binaryPath: binaryPath, watchdogHealthURL: healthURL}).launchWatchdog()
 
 	go func() {
 		time.Sleep(1 * time.Second)
@@ -68,7 +68,8 @@ var restartAfterGitHubSwap = func(binaryPath string) {
 // in the GitHub-direct path can't touch the sentinel path, and vice versa.
 // Only the risk-free pieces are reused: checksumFile (a pure free function)
 // and AutoUpdater.launchWatchdog (via a throwaway struct value, since it
-// only reads binaryPath).
+// only reads binaryPath and the health URL). healthURL is where this daemon
+// serves /health, "" if it does not.
 //
 // A malformed tag is refused, and so is one older than the running version
 // unless allowDowngrade (releases.CheckDowngrade), both before anything is
@@ -82,7 +83,7 @@ var restartAfterGitHubSwap = func(binaryPath string) {
 // match against the tag's published checksum). On success the daemon
 // restarts via restartAfterGitHubSwap, so the caller should treat a nil
 // error with changed=true as "upgrade started."
-func runGitHubUpgrade(ctx context.Context, binaryPath, tag string, force, allowDowngrade bool) (bool, error) {
+func runGitHubUpgrade(ctx context.Context, binaryPath, healthURL, tag string, force, allowDowngrade bool) (bool, error) {
 	if tag == "latest" {
 		latest, err := resolveLatestRelease(ctx)
 		if err != nil {
@@ -165,7 +166,7 @@ func runGitHubUpgrade(ctx context.Context, binaryPath, tag string, force, allowD
 	recordInstall(binaryPath, remoteChecksum, localChecksum)
 
 	log.Printf("[github-upgrade] binary replaced with %s, restarting...", tag)
-	restartAfterGitHubSwap(binaryPath)
+	restartAfterGitHubSwap(binaryPath, healthURL)
 
 	return true, nil
 }

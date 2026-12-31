@@ -55,7 +55,7 @@ func stubRestartAfterGitHubSwap(t *testing.T) *int {
 	t.Helper()
 	calls := 0
 	orig := restartAfterGitHubSwap
-	restartAfterGitHubSwap = func(string) { calls++ }
+	restartAfterGitHubSwap = func(string, string) { calls++ }
 	t.Cleanup(func() { restartAfterGitHubSwap = orig })
 	return &calls
 }
@@ -79,7 +79,7 @@ func TestRunGitHubUpgrade_SwapsBinaryOnChecksumMismatch(t *testing.T) {
 	binaryPath := filepath.Join(dir, "containariumd")
 	writeExecutable(t, binaryPath, "#!/bin/sh\necho old-version\nexit 0\n")
 
-	changed, err := runGitHubUpgrade(context.Background(), binaryPath, "v0.99.0", false, false)
+	changed, err := runGitHubUpgrade(context.Background(), binaryPath, "", "v0.99.0", false, false)
 	if err != nil {
 		t.Fatalf("runGitHubUpgrade: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestRunGitHubUpgrade_NoopWhenChecksumMatchesAndNotForced(t *testing.T) {
 	binaryPath := filepath.Join(dir, "containariumd")
 	writeExecutable(t, binaryPath, okScript) // already matches the release
 
-	changed, err := runGitHubUpgrade(context.Background(), binaryPath, "v0.99.0", false, false)
+	changed, err := runGitHubUpgrade(context.Background(), binaryPath, "", "v0.99.0", false, false)
 	if err != nil {
 		t.Fatalf("runGitHubUpgrade: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestRunGitHubUpgrade_ForceSwapsEvenWhenChecksumMatches(t *testing.T) {
 	binaryPath := filepath.Join(dir, "containariumd")
 	writeExecutable(t, binaryPath, okScript) // already matches the release
 
-	changed, err := runGitHubUpgrade(context.Background(), binaryPath, "v0.99.0", true, false)
+	changed, err := runGitHubUpgrade(context.Background(), binaryPath, "", "v0.99.0", true, false)
 	if err != nil {
 		t.Fatalf("runGitHubUpgrade: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestRunGitHubUpgrade_UnpublishedTagIsError(t *testing.T) {
 	binaryPath := filepath.Join(dir, "containariumd")
 	writeExecutable(t, binaryPath, okScript)
 
-	_, err := runGitHubUpgrade(context.Background(), binaryPath, "v9.9.9-nope", false, false)
+	_, err := runGitHubUpgrade(context.Background(), binaryPath, "", "v9.9.9-nope", false, false)
 	if err == nil {
 		t.Fatal("expected an error for an unpublished tag")
 	}
@@ -212,7 +212,7 @@ func TestRunGitHubUpgrade_ChecksumMismatchAfterDownloadIsError(t *testing.T) {
 	binaryPath := filepath.Join(dir, "containariumd")
 	writeExecutable(t, binaryPath, "#!/bin/sh\necho old-version\nexit 0\n")
 
-	_, err := runGitHubUpgrade(context.Background(), binaryPath, "v0.99.0", false, false)
+	_, err := runGitHubUpgrade(context.Background(), binaryPath, "", "v0.99.0", false, false)
 	if err == nil {
 		t.Fatal("expected a checksum-mismatch error")
 	}
@@ -245,7 +245,7 @@ func TestRunGitHubUpgrade_SmokeTestFailureLeavesOriginalBinaryInPlace(t *testing
 	binaryPath := filepath.Join(dir, "containariumd")
 	writeExecutable(t, binaryPath, "#!/bin/sh\necho old-version\nexit 0\n")
 
-	_, err := runGitHubUpgrade(context.Background(), binaryPath, "v0.99.0", false, false)
+	_, err := runGitHubUpgrade(context.Background(), binaryPath, "", "v0.99.0", false, false)
 	if err == nil {
 		t.Fatal("expected a smoke-test failure error")
 	}

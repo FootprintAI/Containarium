@@ -183,7 +183,7 @@ func TestLaunchWatchdogWritesLog(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	u := &AutoUpdater{binaryPath: bin}
+	u := &AutoUpdater{binaryPath: bin, watchdogHealthURL: "http://localhost:8080/health"}
 	u.launchWatchdog()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -218,7 +218,7 @@ func TestLaunchWatchdogLogCreatedSafe(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho hi\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	(&AutoUpdater{binaryPath: bin}).launchWatchdog()
+	(&AutoUpdater{binaryPath: bin, watchdogHealthURL: "http://localhost:8080/health"}).launchWatchdog()
 	fi, err := os.Stat(WatchdogLogPath(bin))
 	if err != nil {
 		t.Fatalf("log not created: %v", err)

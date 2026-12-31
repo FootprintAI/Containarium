@@ -68,7 +68,7 @@ func TestRunGitHubUpgrade_RefusesDowngradeBeforeAnyFetch(t *testing.T) {
 	writeExecutable(t, binaryPath, "#!/bin/sh\necho old\n")
 
 	// No fake release server is set up: a refusal must not touch the network.
-	changed, err := runGitHubUpgrade(context.Background(), binaryPath, "v0.117.0", false, false)
+	changed, err := runGitHubUpgrade(context.Background(), binaryPath, "", "v0.117.0", false, false)
 	if err == nil || changed {
 		t.Fatalf("got changed=%v err=%v, want refusal", changed, err)
 	}
@@ -90,7 +90,7 @@ func TestRunGitHubUpgrade_AllowDowngradeInstallsOlderTag(t *testing.T) {
 	binaryPath := filepath.Join(t.TempDir(), "containariumd")
 	writeExecutable(t, binaryPath, "#!/bin/sh\necho old\n")
 
-	changed, err := runGitHubUpgrade(context.Background(), binaryPath, "v0.117.0", false, true)
+	changed, err := runGitHubUpgrade(context.Background(), binaryPath, "", "v0.117.0", false, true)
 	if err != nil || !changed {
 		t.Fatalf("got changed=%v err=%v, want a swap with allowDowngrade", changed, err)
 	}
@@ -106,7 +106,7 @@ func TestRunGitHubUpgrade_NewerAndEqualTagsProceed(t *testing.T) {
 			binaryPath := filepath.Join(t.TempDir(), "containariumd")
 			writeExecutable(t, binaryPath, "#!/bin/sh\necho old\n")
 
-			changed, err := runGitHubUpgrade(context.Background(), binaryPath, tag, false, false)
+			changed, err := runGitHubUpgrade(context.Background(), binaryPath, "", tag, false, false)
 			if err != nil || !changed {
 				t.Fatalf("got changed=%v err=%v, want a swap", changed, err)
 			}
@@ -156,7 +156,7 @@ func TestRunGitHubUpgrade_LatestFollowsDowngradeRule(t *testing.T) {
 
 			if tc.wantChanged {
 				pointReleasesAt(t, fakeGitHubRelease(t, githubUpgradeBinaryName, okScript).URL)
-				changed, err := runGitHubUpgrade(context.Background(), binaryPath, "latest", false, tc.allow)
+				changed, err := runGitHubUpgrade(context.Background(), binaryPath, "", "latest", false, tc.allow)
 				if err != nil || !changed {
 					t.Fatalf("got changed=%v err=%v, want a swap", changed, err)
 				}
@@ -164,7 +164,7 @@ func TestRunGitHubUpgrade_LatestFollowsDowngradeRule(t *testing.T) {
 			}
 
 			hits := countReleaseRequests(t)
-			changed, err := runGitHubUpgrade(context.Background(), binaryPath, "latest", false, tc.allow)
+			changed, err := runGitHubUpgrade(context.Background(), binaryPath, "", "latest", false, tc.allow)
 			if err == nil || changed || !strings.Contains(err.Error(), "--allow-downgrade") {
 				t.Fatalf("got changed=%v err=%v, want a refusal naming --allow-downgrade", changed, err)
 			}
