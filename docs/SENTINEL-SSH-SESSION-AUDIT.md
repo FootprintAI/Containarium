@@ -129,7 +129,7 @@ Re-running either adds no rows. `--reconcile` writes a `close_reason=unknown_orp
 
 ## Auditor procedure
 
-Run on each backend (these read the database directly, with `CONTAINARIUM_POSTGRES_URL` set):
+Run on each backend. These read the database directly. Without a connection string they find the core PostgreSQL container on the host by themselves. If the daemon is configured with a connection string or a password, give the command the same one, or it can read another database or fail to log in: set `CONTAINARIUM_POSTGRES_URL` or `CONTAINARIUM_POSTGRES_PASSWORD` to it, or `CONTAINARIUM_POSTGRES_URL_FILE` or `CONTAINARIUM_POSTGRES_PASSWORD_FILE` to a file that holds it:
 
 ```bash
 # 1. The sessions in a period

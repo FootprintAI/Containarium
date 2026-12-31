@@ -103,7 +103,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commands that open the database on the host (`audit`, `collaborator`,
   `sync-accounts`, `recover`, `secrets` migration) now look up the core
   PostgreSQL container as the daemon does, instead of dialing a fixed address.
-  When none is found they stop and name the variable to set.
+  When none is found they name the variable to set and stop, except
+  `audit names`, `sync-accounts` and `recover`, which warn and continue.
 - **The chat workspace starts on your own provider key** (#4749). With `inference_provider` set, the `librechat`
   recipe wrote a config LibreChat refused. It now takes an `inference_model` parameter: `openai` falls back to
   `gpt-6-luna`, and any other non-default provider requires it, so a deploy without one is refused. For every
