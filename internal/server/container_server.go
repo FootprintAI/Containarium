@@ -1971,7 +1971,8 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 	// "Async container creation failed", which reads in the journal exactly
 	// like a genuine create bug. Marking first (not after) matters: the
 	// misleading exec errors are produced by the delete itself.
-	cancelledCreate := s.cancelPendingCreation(req.Username)
+	claim := s.claimCreation(req.Username)
+	cancelledCreate := claim.now
 	if cancelledCreate {
 		log.Printf("Delete for %q arrived while its creation was still provisioning; cancelling the create", req.Username)
 	}
@@ -1980,16 +1981,15 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 	// new, and is still a delete of that create (#4838), unless a newer create
 	// was accepted: then newerPeer, if that one was sent to a peer, is where
 	// the box meant is (#4847).
-	cancelled, superseded, newerPeer := s.cancelledCreation(req.Username)
-	cancelling := cancelled
-	if superseded {
+	cancelling, newerPeer := claim.entry, claim.newerPeer
+	if claim.superseded {
 		cancelling = nil
 	}
 	defer func() {
 		// Kept for a superseded create too: a delete that succeeded must not
 		// be undone by an overlapping one that fails.
 		if err == nil {
-			s.keepCancellation(cancelled)
+			s.keepCancellation(claim.entry)
 		}
 	}()
 	createInFlight := cancelledCreate || cancelling != nil
@@ -2115,6 +2115,22 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 					ContainerName:              containerName,
 					UnconfirmedCreateBackendId: unansweredCreate,
 				}, nil
+			}
+			// Nothing listed. A newer create that has settled left no record,
+			// so its peer is asked by name; it may have left the pool (#4847).
+			if newerPeer != "" && noInstance && fwdRec == nil {
+				deleted, peerErr := s.deleteNewerPeerBox(ctx, req, newerPeer)
+				if peerErr != nil {
+					s.uncancelPendingCreation(req.Username, cancelledCreate)
+					return nil, peerErr
+				}
+				if deleted {
+					deletedOn = newerPeer
+					return &pb.DeleteContainerResponse{
+						Message:       fmt.Sprintf("Container for user %s deleted on backend %s", req.Username, newerPeer),
+						ContainerName: containerName,
+					}, nil
+				}
 			}
 			// Nothing listed, and the newer create left no box: cancelling the
 			// older one is the delete. Its peer would refuse to delete nothing.
@@ -2351,27 +2367,34 @@ func (s *ContainerServer) finishPublishedCreation(username string, read *Pending
 // of a failure, and Get/List stop reporting CREATING for a box that is being
 // torn down.
 func (s *ContainerServer) cancelPendingCreation(username string) bool {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	pending, exists := s.pendingCreations[username]
-	if !exists || pending.Done || pending.Cancelled {
-		return false
-	}
-	pending.Cancelled = true
-	return true
+	return s.claimCreation(username).now
 }
 
-// cancelledCreation returns the user's pending entry if a delete cancelled it
-// and it has not ended, or nil. superseded says a create accepted since takes
-// over from it, so a delete means the newer box; newerPeer is the backend that
-// create was sent to, "" when it ran here.
-func (s *ContainerServer) cancelledCreation(username string) (p *PendingCreation, superseded bool, newerPeer string) {
-	s.pendingMu.RLock()
-	defer s.pendingMu.RUnlock()
-	if p := s.pendingCreations[username]; p != nil && p.Cancelled && !p.Done {
-		return p, p.superseded, p.newerPeer
+// creationClaim is what a delete finds of the user's unfinished async create.
+type creationClaim struct {
+	now bool // this call cancelled it
+	// entry is the create if it is cancelled, by this call or an earlier one,
+	// and has not ended; otherwise nil.
+	entry *PendingCreation
+	// superseded says a create accepted since takes over from it, so a delete
+	// means the newer box. newerPeer is the backend that create was sent to,
+	// "" when it ran here.
+	superseded bool
+	newerPeer  string
+}
+
+// claimCreation cancels the user's in-flight create and reads it in one locked
+// step: the creating goroutine may drop a cancelled entry at any moment.
+func (s *ContainerServer) claimCreation(username string) creationClaim {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	p := s.pendingCreations[username]
+	if p == nil || p.Done {
+		return creationClaim{}
 	}
-	return nil, false, ""
+	claim := creationClaim{now: !p.Cancelled, entry: p, superseded: p.superseded, newerPeer: p.newerPeer}
+	p.Cancelled = true
+	return claim
 }
 
 // beginForwardedCreate counts, on the user's unfinished async create, a newer

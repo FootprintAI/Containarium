@@ -260,3 +260,52 @@ func TestDeleteContainer_OverlappingDeletesKeepTheOlderCreateCancelled(t *testin
 	}
 	wantOlderCancelled(t, h.s)
 }
+
+// A create that has settled leaves no forwarded record. With no list naming its
+// box, the delete still goes to the peer that create was sent to.
+func TestDeleteContainer_SettledNewerPeerCreateThatNoListNames(t *testing.T) {
+	for name, c := range map[string]struct {
+		delStatus    int
+		disconnected bool
+		wantErr      bool
+		wantDeletes  int32
+	}{
+		"the peer deletes it":        {wantDeletes: 1},
+		"the peer refuses":           {delStatus: http.StatusInternalServerError, wantErr: true, wantDeletes: 1},
+		"the peer has left the pool": {disconnected: true, wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var onPeer atomic.Int32
+			pool, _ := fakePeerWith(t, peerScript{
+				createState: pb.ContainerState_CONTAINER_STATE_RUNNING,
+				get:         aliceAnswer(pb.ContainerState_CONTAINER_STATE_RUNNING, ""),
+				delStatus:   c.delStatus,
+				onDelete:    func() { onPeer.Add(1) },
+			})
+			h := supersededHeldCreate(t, pool, "remote")
+			if c.disconnected {
+				pool.mu.Lock()
+				delete(pool.peers, "remote")
+				pool.mu.Unlock()
+			}
+
+			err := deleteAlice(h.s)
+
+			if (err != nil) != c.wantErr {
+				t.Errorf("err = %v, want an error: %v", err, c.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), `"remote"`) {
+				t.Errorf("err = %v, want it to name the peer", err)
+			}
+			if n := onPeer.Load(); n != c.wantDeletes {
+				t.Errorf("the peer was sent %d deletes, want %d", n, c.wantDeletes)
+			}
+			h.s.pendingMu.RLock()
+			defer h.s.pendingMu.RUnlock()
+			// A delete that fails withdraws its cancellation.
+			if p := h.s.pendingCreations["alice"]; p == nil || p.Cancelled == c.wantErr {
+				t.Errorf("older create cancelled = %v, want %v", p != nil && p.Cancelled, !c.wantErr)
+			}
+		})
+	}
+}
