@@ -427,10 +427,10 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	// "degraded" with the reason instead of refusing connections and
 	// looking dead. Every other path returns 503 until the gateway takes
 	// the listener over in DualServer.Start. The port can still change
-	// once the persisted daemon config loads; releaseUnlessServing then
-	// closes it and the gateway binds the final port as before.
+	// once the persisted daemon config loads; moveTo then binds that one
+	// for the rest of the startup.
 	early := bindStartupHealth(enableREST, "", daemonHTTPPort)
-	defer early.Close()
+	defer func() { early.Close() }()
 
 	// Wait for core containers (postgres, caddy) to be ready before proceeding.
 	// This prevents the race condition where the daemon starts before core
@@ -590,6 +590,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 			log.Printf("Warning: Failed to connect to PostgreSQL for config after 5 attempts: %v", poolErr)
 		}
 	}
+	early = early.moveTo(enableREST, "", daemonHTTPPort)
 
 	if w := byocBaseDomainWarning(byocBackend, baseDomain, baseDomainSrc); w != "" {
 		log.Print(w)
@@ -651,7 +652,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		CertsDir:            daemonCertsDir,
 		HTTPPort:            daemonHTTPPort,
 		EnableREST:          enableREST,
-		StartupListener:     early.releaseUnlessServing(enableREST, daemonHTTPPort),
+		StartupListener:     early.listener,
 		RESTTLSTerminator:   restTLSTerminator,
 		JWTSecret:           finalJWTSecret,
 		SwaggerDir:          swaggerDir,

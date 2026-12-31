@@ -178,16 +178,16 @@ func TestRolledBackReleaseAcrossSources(t *testing.T) {
 		u.tick(ctx)
 		watch(t, u.binaryPath, false)
 		var skipped *rolledBackError
-		if _, err := runGitHubUpgrade(ctx, u.binaryPath, "v0.99.0", false, false); !errors.As(err, &skipped) {
+		if _, err := runGitHubUpgrade(ctx, u.binaryPath, "", "v0.99.0", false, false); !errors.As(err, &skipped) {
 			t.Errorf("err = %v", err)
 		}
-		if changed, err := runGitHubUpgrade(ctx, u.binaryPath, "v0.99.0", true, false); !changed || err != nil {
+		if changed, err := runGitHubUpgrade(ctx, u.binaryPath, "", "v0.99.0", true, false); !changed || err != nil {
 			t.Errorf("with force: changed=%v err=%v", changed, err)
 		}
 	})
 	t.Run("GitHub, then sentinel", func(t *testing.T) {
 		u, served := upgradeHost(t)
-		if _, err := runGitHubUpgrade(ctx, u.binaryPath, "v0.99.0", false, false); err != nil {
+		if _, err := runGitHubUpgrade(ctx, u.binaryPath, "", "v0.99.0", false, false); err != nil {
 			t.Fatal(err)
 		}
 		watch(t, u.binaryPath, false)
