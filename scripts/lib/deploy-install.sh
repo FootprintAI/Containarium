@@ -7,17 +7,25 @@
 # unit does not become healthy it puts <bin>.old back, starts the unit again
 # and exits non-zero, so the caller's ssh (and `set -e`) stops the rollout.
 #
-# Health is `curl -f <health-url>` when a URL is given: the first success
-# within the window passes. Without a URL (the sentinel) health is the unit
+# Health is a successful `curl -f <health-url>` whose body does not say
+# `"starting":true`. The daemon answers 200 with that field until startup
+# finishes, and a start that fails afterwards must still roll back (#4812).
+# A body without the field counts as it did before, so an older release can
+# still be deployed. While the body says starting, the script waits up to
+# STARTING_TRIES x HEALTH_INTERVAL (default 300 x 2s, 10 minutes), the same
+# bound the upgrade watchdog uses, and those probes do not spend HEALTH_TRIES.
+# Without a URL (the sentinel) health is the unit
 # staying active, in the same systemd invocation (InvocationID unchanged), for
 # the whole window, so a binary that is active right after
 # `systemctl start` and crashes a moment later still rolls back (#3108).
 #
 # Knobs, read when the command is built: BIN_DIR (default /usr/local/bin),
 # SRC (default /tmp/containariumd), HEALTH_TRIES (default 15), HEALTH_INTERVAL
-# seconds (default 2). The window is HEALTH_TRIES x HEALTH_INTERVAL, 30s by
-# default. Both must be plain decimal integers, no sign and no leading zeros
-# (a bare 0 is valid for HEALTH_INTERVAL): HEALTH_TRIES 1 to 9999,
+# seconds (default 2), STARTING_TRIES (default 300). The window is
+# HEALTH_TRIES x HEALTH_INTERVAL, 30s by default. STARTING_TRIES is how many
+# probes may still say starting. All three counts must be plain decimal
+# integers, no sign and no leading zeros (a bare 0 is valid for
+# HEALTH_INTERVAL): HEALTH_TRIES and STARTING_TRIES 1 to 9999,
 # HEALTH_INTERVAL 0 to 9999. Anything else, including an empty value, is
 # rejected; scripts/deploy-binary.sh checks this before its first remote call,
 # and deploy_install_cmd checks again before it builds the command.
@@ -63,6 +71,18 @@ deploy_validate_knobs() {
     [ -z "$err" ] || { printf '%s' "$err"; return 1; }
 }
 
+# deploy_validate_starting_tries <tries> rejects a STARTING_TRIES value that
+# is not a plain integer from 1 to 9999.
+deploy_validate_starting_tries() {
+    local LC_ALL=C tries="$1" q
+    case "$tries" in
+        [1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]) return 0;;
+    esac
+    printf -v q '%q' "$tries"
+    printf '%s' "STARTING_TRIES must be an integer from 1 to 9999 without leading zeros, got $q"
+    return 1
+}
+
 # The service name and URL are placed inside single quotes in the generated
 # command. They come from operator env (SENTINEL_SERVICE, PRIMARY_SERVICE,
 # *_HEALTH_URL), never from untrusted input, and must not contain a `'`.
@@ -70,6 +90,7 @@ deploy_install_cmd() {
     local svc="$1" url="${2:-}"
     local dir="${BIN_DIR:-/usr/local/bin}" src="${SRC:-/tmp/containariumd}"
     local tries="${HEALTH_TRIES-15}" interval="${HEALTH_INTERVAL-2}"
+    local starting_tries="${STARTING_TRIES-300}"
     local pins="${NETPOLICY_PIN_DIR:-/sys/fs/bpf/containarium/netpolicy}"
     local bin="$dir/containariumd" check poll final inv_get inv_same inv_init=":"
     # A rollback gate must not pass vacuously: reject bad knobs before any
@@ -82,10 +103,27 @@ deploy_install_cmd() {
         printf 'echo %q >&2; exit 1\n' "ERROR: $knob_err"
         return 1
     fi
+    if ! knob_err="$(deploy_validate_starting_tries "$starting_tries")"; then
+        echo "ERROR: $knob_err" >&2
+        printf 'echo %q >&2; exit 1\n' "ERROR: $knob_err"
+        return 1
+    fi
     if [ -n "$url" ]; then
-        check="curl -fsS --max-time 3 '$url' >/dev/null 2>&1"
-        # Healthy on the first successful probe.
-        poll="if $check; then echo \"  $svc healthy after install\"; exit 0; fi"
+        # A 200 whose body says starting is not healthy yet. The body is kept
+        # so an older release, which omits the field, still counts.
+        # One level of escaping: the unquoted heredoc expands poll again when
+        # it prints the remote command.
+        poll="if health_body=\$(curl -fsS --max-time 3 '$url' 2>/dev/null); then
+    case \"\$health_body\" in
+      *'\"starting\":true'*|*'\"starting\": true'*)
+        start_i=\$((start_i+1))
+        if [ \$start_i -ge $starting_tries ]; then break; fi
+        sleep $interval
+        continue
+        ;;
+    esac
+    echo \"  $svc healthy after install\"; exit 0
+  fi"
         final="false"
     else
         # A restart always gets a new InvocationID. Comparing it with the one
@@ -122,6 +160,7 @@ if [ '$dir' = /usr/local/bin ]; then sudo ln -sf '$bin' '$dir/containarium'; fi
 sudo systemctl start '$svc'
 $inv_init
 i=0
+start_i=0
 while [ \$i -lt $tries ]; do
   $poll
   i=\$((i+1)); sleep $interval
