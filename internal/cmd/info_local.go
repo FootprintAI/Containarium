@@ -39,7 +39,7 @@ func getContainerInfoLocal(username string) (*incus.ContainerInfo, error) {
 
 	info, err := mgr.Get(username)
 	if err != nil {
-		return nil, fmt.Errorf("container not found: %w", err)
+		return nil, formatContainerReadErr(username, err)
 	}
 	return info, nil
 }

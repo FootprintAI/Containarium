@@ -183,7 +183,7 @@ func showContainerInfo(username string) error {
 
 		info, err = httpClient.GetContainer(username)
 		if err != nil {
-			return fmt.Errorf("container not found: %w", err)
+			return formatContainerReadErr(username, err)
 		}
 	} else if serverAddr != "" {
 		// Remote mode via gRPC
@@ -196,7 +196,7 @@ func showContainerInfo(username string) error {
 
 		info, err = grpcClient.GetContainer(username)
 		if err != nil {
-			return fmt.Errorf("container not found: %w", err)
+			return formatContainerReadErr(username, err)
 		}
 	} else {
 		// Local mode via Incus
