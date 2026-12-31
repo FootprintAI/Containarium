@@ -1828,7 +1828,8 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		// No peer lists it. A create this daemon forwarded is read from the
 		// peer it went to, which alone still reports it once it has failed
 		// (#4250).
-		if c, _ := s.forwardedCreationState(ctx, req.Username); c != nil {
+		c, unanswered := s.forwardedCreationState(ctx, req.Username)
+		if c != nil {
 			return &pb.GetContainerResponse{Container: c}, nil
 		}
 
@@ -1836,10 +1837,18 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		if hasPending && snap.Done {
 			s.retirePendingCreation(req.Username, pending)
 		}
+		// A box this daemon can say it does not have is NotFound (404 over
+		// REST), which a daemon that forwarded its create reads as gone
+		// (#4791). Not while a create it forwarded may still have one.
+		missing := err == nil || incus.IsNotFound(err)
 		if err == nil {
 			err = fmt.Errorf("container not found")
 		}
-		return nil, fmt.Errorf("failed to get container: %w", err)
+		err = fmt.Errorf("failed to get container: %w", err)
+		if missing && unanswered == "" {
+			return nil, status.Error(codes.NotFound, err.Error())
+		}
+		return nil, err
 	}
 
 	// Clean up a finished pending creation. A cancelled one that is still

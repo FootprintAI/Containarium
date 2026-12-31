@@ -208,6 +208,15 @@ func drainClose(resp *http.Response) {
 	_ = resp.Body.Close()
 }
 
+// StatusError is an error answer from the daemon's REST API. Its text is the
+// body's error message, and Status lets a caller tell the answers apart.
+type StatusError struct {
+	Status  int
+	Message string
+}
+
+func (e *StatusError) Error() string { return e.Message }
+
 // parseResponse reads and parses the response body
 func parseResponse[T any](resp *http.Response) (*T, error) {
 	defer drainClose(resp)
@@ -224,9 +233,9 @@ func parseResponse[T any](resp *http.Response) (*T, error) {
 			Code  int    `json:"code"`
 		}
 		if json.Unmarshal(bodyBytes, &errResp) == nil && errResp.Error != "" {
-			return nil, fmt.Errorf("%s", errResp.Error)
+			return nil, &StatusError{Status: resp.StatusCode, Message: errResp.Error}
 		}
-		return nil, fmt.Errorf("request failed with status %d: %s", resp.StatusCode, string(bodyBytes))
+		return nil, &StatusError{Status: resp.StatusCode, Message: fmt.Sprintf("request failed with status %d: %s", resp.StatusCode, string(bodyBytes))}
 	}
 
 	var result T

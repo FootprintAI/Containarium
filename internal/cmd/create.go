@@ -422,7 +422,11 @@ func runCreate(cmd *cobra.Command, args []string) error {
 			}
 			defer func() { _ = httpClient.Close() }()
 
-			containerExists, failedCreate = existsForForce(httpClient.GetContainer(username))
+			info, getErr := httpClient.GetContainer(username)
+			if err := forceReadErr(username, getErr); err != nil {
+				return err
+			}
+			containerExists, failedCreate = existsForForce(info, getErr)
 		} else if serverAddr != "" {
 			// Remote mode via gRPC
 			grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
@@ -431,7 +435,11 @@ func runCreate(cmd *cobra.Command, args []string) error {
 			}
 			defer func() { _ = grpcClient.Close() }()
 
-			containerExists, failedCreate = existsForForce(grpcClient.GetContainer(username))
+			info, getErr := grpcClient.GetContainer(username)
+			if err := forceReadErr(username, getErr); err != nil {
+				return err
+			}
+			containerExists, failedCreate = existsForForce(info, getErr)
 		} else {
 			// Local mode via Incus
 			var existsErr error

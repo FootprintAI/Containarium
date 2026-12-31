@@ -1,10 +1,16 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/footprintai/containarium/internal/client"
 	"github.com/footprintai/containarium/pkg/core/incus"
 )
 
@@ -17,6 +23,20 @@ func existsForForce(info *incus.ContainerInfo, err error) (exists, failedCreate 
 		return false, false
 	}
 	return true, strings.TrimPrefix(info.State, "CONTAINER_STATE_") == "ERROR"
+}
+
+// forceReadErr stops `create --force` when the daemon answers the read with
+// Unavailable (503 over REST): it cannot say whether the box exists, so a
+// create could leave the old box beside a new one (#4852). Any other read
+// error still means "no box": a daemon not yet upgraded answers a missing box
+// with an internal error.
+func forceReadErr(username string, err error) error {
+	var rest *client.StatusError
+	if status.Code(err) == codes.Unavailable ||
+		(errors.As(err, &rest) && rest.Status == http.StatusServiceUnavailable) {
+		return fmt.Errorf("cannot tell whether '%s' already has a box, so nothing was deleted or created: %w", username, err)
+	}
+	return nil
 }
 
 // forceDeleteErr is the error that stops `create --force` when deleting the
