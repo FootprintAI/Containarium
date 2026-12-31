@@ -179,10 +179,10 @@ func TestForwardedCreate_UnclearOrderWhileTheCreatesPeerCannotAnswer(t *testing.
 
 // Once the create's peer has nothing, one box is left and nothing is unclear.
 func TestForwardedCreate_UnclearOrderEndsWhenTheCreateLeftNothing(t *testing.T) {
-	s, onBeside, onCreate := besideCreate(t, peerScript{}, peerScript{list: aliceListed}) // answers 404
+	s, _, _ := besideCreate(t, peerScript{}, peerScript{list: aliceListed}) // answers 404
 	wantAlice(t, s, pb.ContainerState_CONTAINER_STATE_RUNNING, "remote", "")
 
-	s, onBeside, onCreate = besideCreate(t, peerScript{}, peerScript{list: aliceListed})
+	s, onBeside, onCreate := besideCreate(t, peerScript{}, peerScript{list: aliceListed})
 	deleteAliceOK(t, s)
 	wantDeletes(t, onBeside, onCreate, 1, 0)
 }
