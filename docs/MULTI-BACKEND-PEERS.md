@@ -133,6 +133,7 @@ The API field is `backend_id` (`DELETE /v1/containers/alice?backend_id=backend-b
 Daemons that predate the field:
 
 - The daemon that gets the request ignores `backend_id` and deletes whichever box it picks.
+- A named Kubernetes peer that is older gives its own boxes no creation time, so they look like boxes on a peer of its own: the delete is refused and nothing is deleted. Upgrade that peer, or send the delete to it directly.
 - A named peer that is older is only partly protected by the read above. It can still remove a box on one of its own peers:
   - if it has no box of the user itself, but forwarded a create of that user to one of its peers: its answer can then look like a box of its own;
   - if it has a box or create of the user itself, and that box goes away after the read, or cannot be deleted (for example, it is running and `force` is not set), or is a create still in flight or failed, on versions that do not keep that delete to themselves.

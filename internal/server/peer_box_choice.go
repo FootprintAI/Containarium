@@ -243,7 +243,7 @@ func (s *ContainerServer) deleteOnNamedPeer(ctx context.Context, req *pb.DeleteC
 	case c == nil:
 		return status.Errorf(codes.Unavailable, "cannot delete the box of user %q: backend %q did not say whether it has one; nothing was deleted, try again", req.Username, req.BackendId)
 	case !ownedByListingPeer(c.GetBackendId(), c.GetCreatedAt()):
-		return status.Errorf(codes.FailedPrecondition, "backend %q has no box of user %q itself, only one on its own peer %q; nothing was deleted: send the delete to a daemon that is connected to that backend", req.BackendId, req.Username, c.GetBackendId())
+		return status.Errorf(codes.FailedPrecondition, "backend %q reports the box of user %q as on %q, with no creation time: that is a box on a peer of its own, or its own box if it is an older Kubernetes daemon; nothing was deleted: send the delete to the daemon that has the box, or upgrade backend %q", req.BackendId, req.Username, c.GetBackendId(), req.BackendId)
 	}
 	_, err := forwardDelete(peer, req, ownBackendOnly, extractAuthToken(ctx))
 	return err

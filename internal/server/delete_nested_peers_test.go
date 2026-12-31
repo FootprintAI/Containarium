@@ -11,7 +11,14 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	apiruntime "k8s.io/apimachinery/pkg/runtime"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
+	sandboxfake "sigs.k8s.io/agent-sandbox/clients/k8s/clientset/versioned/fake"
 
+	"github.com/footprintai/containarium/pkg/core/box"
+	boxk8s "github.com/footprintai/containarium/pkg/core/box/k8s"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -91,7 +98,7 @@ func TestDeleteContainer_NamedPeerDoesNotPassItOnToItsOwnPeers(t *testing.T) {
 			_, srv := daemonPeer(t, "b-host", tc.older, map[string]*boxPeer{tc.behindID: behind})
 			joinServer(host.s.peerPool, "b", srv)
 
-			want := `only one on its own peer "` + tc.behindID + `"`
+			want := `as on "` + tc.behindID + `", with no creation time`
 			if err := deleteAliceOn(host.s, "b"); err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("err = %v, want %q", err, want)
 			}
@@ -233,4 +240,65 @@ func TestAPeersOwnBoxIsToldFromOneBehindIt(t *testing.T) {
 			t.Errorf("own = %v: listed %+v", own, listed)
 		}
 	}
+}
+
+// k8sPeer is a real daemon on the Kubernetes backend with a box of alice, made
+// by that backend. dated: the API server's creation time reaches the answer; an
+// older daemon leaves it out.
+func k8sPeer(t *testing.T, dated bool) (*sandboxfake.Clientset, *httptest.Server) {
+	t.Helper()
+	sandboxes := sandboxfake.NewSimpleClientset()
+	if dated {
+		// The fake client does not set the time, as the API server does.
+		sandboxes.PrependReactor("create", "sandboxes", func(a clienttesting.Action) (bool, apiruntime.Object, error) {
+			a.(clienttesting.CreateAction).GetObject().(metav1.Object).SetCreationTimestamp(metav1.Now())
+			return false, nil, nil
+		})
+	}
+	bb := boxk8s.NewWithClientset(k8sfake.NewSimpleClientset(), sandboxes, boxk8s.Config{BoxImage: "box", StorageClass: "standard"})
+	if _, err := bb.Create(context.Background(), box.BoxSpec{Ref: box.BoxRef{Tenant: "alice"}, Image: "box", AutoStart: true}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	h, srv := daemonPeer(t, "b-host", false, nil)
+	h.s.boxBackend = bb
+	return sandboxes, srv
+}
+
+func k8sBoxesLeft(t *testing.T, c *sandboxfake.Clientset) int {
+	t.Helper()
+	l, err := c.AgentsV1beta1().Sandboxes("").List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(l.Items)
+}
+
+func TestDeleteContainer_NamedKubernetesPeerDeletesItsBox(t *testing.T) {
+	h, a, b := boxPeersHost(t, "a")
+	sandboxes, srv := k8sPeer(t, true)
+	joinServer(h.s.peerPool, "k", srv)
+
+	if err := deleteAliceOn(h.s, "k"); err != nil {
+		t.Errorf("delete on k: %v", err)
+	}
+	if n := k8sBoxesLeft(t, sandboxes); n != 0 {
+		t.Errorf("%d boxes left on k, want none", n)
+	}
+	wantSent(t, a, b, 0, 0)
+}
+
+// Without the time its box looks like one on a peer of its own: refused.
+func TestDeleteContainer_NamedKubernetesPeerThatGivesNoCreationTime(t *testing.T) {
+	h, a, b := boxPeersHost(t, "a")
+	sandboxes, srv := k8sPeer(t, false)
+	joinServer(h.s.peerPool, "k", srv)
+
+	err := deleteAliceOn(h.s, "k")
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "older Kubernetes") {
+		t.Errorf("err = %v, want a refusal that names this case", err)
+	}
+	if n := k8sBoxesLeft(t, sandboxes); n != 1 {
+		t.Errorf("%d boxes on k, want its box left alone", n)
+	}
+	wantSent(t, a, b, 0, 0)
 }

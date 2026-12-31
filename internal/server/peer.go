@@ -1097,7 +1097,7 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 // its own has a time, or, for a create that is in flight or failed, no backend
 // id. A daemon that predates backend_id can differ in one case: a box it read
 // through its record of a forwarded create keeps its time, and looks like its own.
-// A Kubernetes daemon lists its own boxes without a time, so they look passed on.
+// An older Kubernetes daemon gives its own boxes no time, so they look passed on.
 func ownedByListingPeer(backendID string, createdAt int64) bool {
 	return backendID == "" || createdAt > 0
 }
