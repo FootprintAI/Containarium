@@ -915,6 +915,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// Numbered before the call: a create of this user sent while
 			// this one is in flight is newer, whichever answers first.
 			seq := s.nextForwardedCreationSeq()
+			sentAt := time.Now()
 			respBody, err := peer.ForwardCreateContainer(authToken, req)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create container on backend %q: %w", req.BackendId, err)
@@ -924,9 +925,9 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// A settled answer clears the record an earlier create left.
 			switch respBody.GetContainer().GetState() {
 			case pb.ContainerState_CONTAINER_STATE_CREATING, pb.ContainerState_CONTAINER_STATE_PROVISIONING:
-				s.applyForwardedCreation(req.Username, seq, peer.ID, listedBefore...)
+				s.applyForwardedCreation(req.Username, seq, peer.ID, sentAt, listedBefore...)
 			default:
-				s.applyForwardedCreation(req.Username, seq, "")
+				s.applyForwardedCreation(req.Username, seq, "", sentAt)
 			}
 			s.supersedePendingCreation(req.Username, seq)
 			return respBody, nil
@@ -1184,7 +1185,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		s.pendingMu.Unlock()
 		// The user's create now runs here, so one forwarded earlier no longer
 		// decides what GetContainer or DeleteContainer answers (#4535).
-		s.applyForwardedCreation(req.Username, seq, "")
+		s.applyForwardedCreation(req.Username, seq, "", time.Now())
 
 		// Set provisioning callback
 		spec.OnProvisioning = func() {
@@ -1809,36 +1810,45 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		if s.peerPool != nil {
 			authToken := extractAuthToken(ctx)
 			peerContainers, _ := s.peerPool.ListContainers(authToken)
-			containerName := req.Username + "-container"
-			for _, pc := range peerContainers {
-				if pc.Name == containerName {
-					st := boxlxc.StatusFromInfo(&pc)
-					proto := toProtoContainer(&st)
-					proto.Pool = s.resolvePool(proto.BackendId)
-					proto.SshHost = s.sshHost
-					if fwdRec != nil && fwdRec.backendID != proto.BackendId {
-						if s.olderThanCreate(fwdRec, olderBoxes, proto.BackendId) {
-							// The listed box predates the create, which
-							// is still the last thing that happened (#4615).
-							c, unanswered := s.forwardedCreationState(ctx, req.Username)
-							if c != nil {
-								return &pb.GetContainerResponse{Container: c}, nil
-							}
-							// The older box is not a stand-in: its
-							// RUNNING reads as the create finished (#4791).
-							if unanswered != "" {
-								return nil, status.Errorf(codes.Unavailable, "cannot read the box of user %q: backend %q, which its create was sent to, cannot be reached; try again", req.Username, unanswered)
-							}
-						} else {
-							// The box listed on another backend is the current
-							// one; a create remembered elsewhere is past (#4250).
-							s.forgetForwardedCreation(req.Username, fwdRec)
-						}
+			if pc, order, ok := s.listedBox(fwdRec, olderBoxes, req.Username, peerContainers); ok {
+				st := boxlxc.StatusFromInfo(&pc)
+				proto := toProtoContainer(&st)
+				proto.Pool = s.resolvePool(proto.BackendId)
+				proto.SshHost = s.sshHost
+				switch order {
+				case boxOlder:
+					// The listed box predates the create, which
+					// is still the last thing that happened (#4615).
+					c, unanswered := s.forwardedCreationState(ctx, req.Username)
+					if c != nil {
+						return &pb.GetContainerResponse{Container: c}, nil
 					}
-					return &pb.GetContainerResponse{
-						Container: proto,
-					}, nil
+					// The older box is not a stand-in: its
+					// RUNNING reads as the create finished (#4791).
+					if unanswered != "" {
+						return nil, status.Errorf(codes.Unavailable, "cannot read the box of user %q: backend %q, which its create was sent to, cannot be reached; try again", req.Username, unanswered)
+					}
+				case boxUnclear:
+					// It may be older: the create stays what is
+					// reported (#4825). Its record is kept even once
+					// it has settled, so that a delete still knows
+					// there are two boxes.
+					c, gone := s.askForwardedCreation(ctx, req.Username, fwdRec)
+					switch {
+					case c != nil:
+						return &pb.GetContainerResponse{Container: c}, nil
+					case !gone:
+						return nil, status.Errorf(codes.Unavailable, "cannot read the box of user %q: backend %q, which its create was sent to, cannot be reached; try again", req.Username, fwdRec.backendID)
+					}
+					s.forgetForwardedCreation(req.Username, fwdRec)
+				case boxNewer:
+					// The box listed on another backend is the current
+					// one; a create remembered elsewhere is past (#4250).
+					s.forgetForwardedCreation(req.Username, fwdRec)
 				}
+				return &pb.GetContainerResponse{
+					Container: proto,
+				}, nil
 			}
 		}
 		// No peer lists it. A create this daemon forwarded is read from the
@@ -2018,16 +2028,37 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		// one already cancelled that has not ended (#4838).
 		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil && !createInFlight {
 			authToken := extractAuthToken(ctx)
-			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
+			var peer *PeerClient
+			var unreachablePeers []UnreachablePeer
+			order := boxOfCreate
+			if fwdRec == nil {
+				peer, unreachablePeers = s.peerPool.FindContainerPeer(req.Username, authToken)
+			} else {
+				// Every peer's entry is looked at: the first one found may be
+				// the create's own, with an unclear box beside it (#4825).
+				var all []incus.ContainerInfo
+				all, unreachablePeers = s.peerPool.ListContainers(authToken)
+				if listed, o, ok := s.listedBox(fwdRec, olderBoxes, req.Username, all); ok {
+					order = o
+					if peer = s.peerPool.Get(listed.BackendID); peer == nil {
+						s.uncancelPendingCreation(req.Username, cancelledCreate)
+						return nil, status.Errorf(codes.Unavailable, "cannot confirm delete for %q: backend %q, which lists the box, is not connected; try again", req.Username, listed.BackendID)
+					}
+				}
+			}
 			// Set when a forced delete removes the older box without an
 			// answer from the newer create's peer (#4794).
 			unansweredCreate := ""
 			// A delete acts on what a read reports (#4615). Beside a box older
 			// than a forwarded create, that is the create: the listed box is
-			// left alone.
-			if peer != nil && fwdRec != nil && fwdRec.backendID != peer.ID && s.olderThanCreate(fwdRec, olderBoxes, peer.ID) {
+			// left alone. When it cannot be told whether the box is older,
+			// nothing is deleted, with force either (#4825).
+			if order == boxUnclear || order == boxOlder {
 				c, gone := s.askForwardedCreation(ctx, req.Username, fwdRec)
 				switch {
+				case order == boxUnclear && !gone:
+					s.uncancelPendingCreation(req.Username, cancelledCreate)
+					return nil, status.Errorf(codes.FailedPrecondition, "nothing was deleted for %q: there is a box on backend %q and a create sent to backend %q, and it cannot be told which is newer; delete the one to remove on its own backend, then try again", req.Username, peer.ID, fwdRec.backendID)
 				case c != nil:
 					if fwdErr := s.deleteForwardedCreation(fwdRec, req, authToken); fwdErr != nil {
 						s.uncancelPendingCreation(req.Username, cancelledCreate)
@@ -2159,7 +2190,7 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 // GetContainer or DeleteContainer answers (#4556). A create that is refused or
 // fails must not reach it: their state stays as it was.
 func (s *ContainerServer) supersedeEarlierCreates(username string, seq uint64) {
-	s.applyForwardedCreation(username, seq, "")
+	s.applyForwardedCreation(username, seq, "", time.Now())
 	s.supersedePendingCreation(username, seq)
 }
 

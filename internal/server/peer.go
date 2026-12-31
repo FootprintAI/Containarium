@@ -1200,11 +1200,13 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
+	asked := time.Now()
 	resp, err := pc.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	clock := newPeerClock(asked, time.Now(), resp.Header)
 
 	body, err := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
 	if err != nil {
@@ -1228,6 +1230,8 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 			Labels    map[string]string `json:"labels"`
 			GpuDevice string            `json:"gpuDevice"`
 			BackendID string            `json:"backendId"`
+			// A quoted integer from protojson; json.Number takes a bare one too.
+			CreatedAt json.Number `json:"createdAt"`
 			// A pointer so a peer that predates the field (omits it) is
 			// distinguishable from an explicit false (#2858).
 			PodmanEnabled *bool `json:"podmanEnabled"`
@@ -1255,7 +1259,18 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 		// flag was recorded.
 		podmanEnabled := c.PodmanEnabled == nil || *c.PodmanEnabled
 
+		createdAt, _ := c.CreatedAt.Int64() // 0, "not known", when absent
+		earliest, latest := clock.created(createdAt)
+		relayedFrom := ""
+		if createdAt == relayedCreatedAt {
+			relayedFrom = c.BackendID
+		}
+
 		containers = append(containers, incus.ContainerInfo{
+			CreatedEarliest: earliest,
+			CreatedLatest:   latest,
+			RelayedFrom:     relayedFrom,
+
 			Name:          c.Name,
 			PodmanEnabled: podmanEnabled,
 			State:         state,

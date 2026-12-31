@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -24,7 +25,7 @@ const pullFailure = `image pull failed: remote "images" has no image "ubuntu/99.
 // recordForwardedCreation stores the record a forwarded create sent now and
 // accepted by backendID leaves.
 func (s *ContainerServer) recordForwardedCreation(username, backendID string) *forwardedCreation {
-	return s.applyForwardedCreation(username, s.nextForwardedCreationSeq(), backendID)
+	return s.applyForwardedCreation(username, s.nextForwardedCreationSeq(), backendID, time.Now())
 }
 
 // failingBoxes is a box backend whose Create fails with err.
@@ -86,6 +87,8 @@ type peerScript struct {
 	onDelete    func()                   // runs while a delete is in flight
 	onList      func()                   // runs while a list is in flight
 	getStatus   int                      // when set, GetContainer is answered with it
+	clock       time.Duration            // how far the peer's clock is ahead of this daemon's
+	noDate      bool                     // answers carry no Date header
 }
 
 func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
@@ -103,6 +106,12 @@ func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
 	var gets int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if sc.clock != 0 {
+			w.Header().Set("Date", time.Now().Add(sc.clock).UTC().Format(http.TimeFormat))
+		}
+		if sc.noDate {
+			w.Header()["Date"] = nil
+		}
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/containers":
 			if sc.onCreate != nil {
@@ -271,7 +280,7 @@ func TestForgetForwardedCreation_KeepsANewerRecord(t *testing.T) {
 func TestGetContainer_ABoxListedElsewhereWinsOverAnOldFailure(t *testing.T) {
 	// The create failed on one peer, and the box now runs on another.
 	pool, gets := fakePeerWith(t, peerScript{
-		list: `{"containers":[{"name":"alice-container","username":"alice","state":"CONTAINER_STATE_RUNNING"}]}`,
+		list: aliceCreated(time.Now().Add(-time.Minute)),
 	})
 	failed, failedGets := fakePeerWith(t, peerScript{
 		id:  "failed-elsewhere",
@@ -283,6 +292,7 @@ func TestGetContainer_ABoxListedElsewhereWinsOverAnOldFailure(t *testing.T) {
 	s := asyncTestServer(&slowBoxes{release: make(chan struct{})})
 	s.peerPool = pool
 	s.recordForwardedCreation("alice", "failed-elsewhere")
+	backdateCreate(s, time.Hour)
 
 	got, err := s.GetContainer(asyncCreateCtx(context.Background()), &pb.GetContainerRequest{Username: "alice"})
 	if err != nil {
