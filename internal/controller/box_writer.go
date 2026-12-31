@@ -55,6 +55,16 @@ func (w *BoxWriter) Upsert(ctx context.Context, spec box.BoxSpec) error {
 	return upsertBox(ctx, w.client, w.namespace, spec)
 }
 
+// Exists reports whether the tenant's Box CR is there, built or not.
+func (w *BoxWriter) Exists(ctx context.Context, tenant string) (bool, error) {
+	var b containariumv1alpha1.Box
+	err := w.client.Get(ctx, ctrlclient.ObjectKey{Namespace: w.namespace, Name: tenant}, &b)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // upsertBox is the testable core: a client + namespace + spec.
 func upsertBox(ctx context.Context, cl ctrlclient.Client, namespace string, spec box.BoxSpec) error {
 	desired := boxFromSpec(spec, namespace)

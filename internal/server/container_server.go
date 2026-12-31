@@ -1727,6 +1727,21 @@ func applyProvisioningOverlay(local []*pb.Container, pending map[string]pb.Conta
 	return out
 }
 
+// boxCRMayRemain reports whether, in Box CR mode, username has a Box CR or the
+// lookup could not tell. A create is accepted once the CR is written, so the
+// box can be missing only because the operator has not built it yet (#4791).
+func (s *ContainerServer) boxCRMayRemain(ctx context.Context, username string) bool {
+	if s.boxWriter == nil {
+		return false
+	}
+	exists, err := s.boxWriter.Exists(ctx, username)
+	if err != nil {
+		log.Printf("Looking up the Box CR of %q: %v", username, err)
+		return true
+	}
+	return exists
+}
+
 // GetContainer gets information about a specific container
 func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainerRequest) (*pb.GetContainerResponse, error) {
 	if err := auth.RequireScope(ctx, auth.ScopeContainersRead); err != nil {
@@ -1845,7 +1860,7 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 			err = fmt.Errorf("container not found")
 		}
 		err = fmt.Errorf("failed to get container: %w", err)
-		if missing && unanswered == "" {
+		if missing && unanswered == "" && !s.boxCRMayRemain(ctx, req.Username) {
 			return nil, status.Error(codes.NotFound, err.Error())
 		}
 		return nil, err
