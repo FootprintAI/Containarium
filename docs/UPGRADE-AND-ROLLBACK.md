@@ -27,7 +27,7 @@ CI checks the commands and links on this page against the real CLI
 | Container snapshots | `containarium snapshot create`, `list` and `rollback`. ZFS backends only. | [snapshot.go](../internal/cmd/snapshot.go), [container_rollback.go](../internal/server/container_rollback.go) |
 | Database backups | `containarium backup create`, `verify` and `restore`. These are logical Postgres dumps of tenant databases only (#2372). | [backup_restore.go](../internal/cmd/backup_restore.go), [DB-BACKUP-OPERATIONS.md](DB-BACKUP-OPERATIONS.md) |
 | Host recovery | `containariumd recover` rebuilds the network, pool and profile from a surviving ZFS disk. | [DISASTER-RECOVERY.md](DISASTER-RECOVERY.md) |
-| Fleet deploy script | Copies one binary to the sentinel, the primary and the peers. On the sentinel and primary it keeps the replaced binary as `containariumd.old`, checks health after the restart, and on failure restores `.old` and stops the deploy. It starts no watchdog. | [deploy-binary.sh](../scripts/deploy-binary.sh) |
+| Fleet deploy script | Copies one binary to the sentinel, the primary and the peers. On the sentinel and primary it keeps the replaced binary as `containariumd.old`, checks health after the restart, and on failure restores `.old` and stops the deploy. A primary health answer that still says the daemon is starting does not count as healthy. It starts no watchdog. | [deploy-binary.sh](../scripts/deploy-binary.sh) |
 | Helm upgrade lane | CI installs the previous published chart, upgrades it to the target version, then runs `helm rollback` to the first revision and checks that revision serves again. | [helm-install-upgrade.yml](../.github/workflows/helm-install-upgrade.yml), [helm-install-upgrade.sh](../scripts/ci/helm-install-upgrade.sh) |
 
 Limits a reader needs to know before relying on these:
@@ -204,8 +204,8 @@ containarium backends upgrade <backend-id> --server http://<host>:8080
 - **The upgrade is asynchronous.** The command returns a job id and the
   daemon restarts. If the version does not change, run
   `containarium backends upgrade-status <job-id>`: it shows whether the upgrade
-  failed, and why. It knows only jobs of the daemon it asks, and only until that
-  daemon restarts. A `--github-tag` download has no overall time limit; it fails
+  failed, and why. For a peer, add its id: `upgrade-status <job-id> <backend-id>`.
+  A job is known only until the daemon that runs it restarts. A `--github-tag` download has no overall time limit; it fails
   after one minute without data. A peer restarts `containarium-tunnel` first, then
   `containarium` (`checkAndUpdate` in [autoupdate.go](../internal/server/autoupdate.go)).
 - **Auto-update writes beside the running binary.** The updater stages
@@ -232,16 +232,23 @@ containarium backends upgrade <backend-id> --server http://<host>:8080
   real unit names; the script's header explains why.
   After each restart the script waits up to `HEALTH_TRIES` x `HEALTH_INTERVAL`
   seconds (defaults 15 x 2, so 30 seconds). The primary passes on the first
-  successful `PRIMARY_HEALTH_URL` check. The sentinel passes only if its unit
-  stays active for the whole window, so a binary that crashes a moment after
-  start is rolled back. A successful sentinel deploy therefore always takes the
-  full window (about 30 seconds by default). Both knobs must be plain decimal
-  integers with no sign and no leading zeros: `HEALTH_TRIES` from 1 to 9999,
+  successful `PRIMARY_HEALTH_URL` check whose body does not say
+  `"starting":true`. A body without that field still counts, so an older
+  release can be deployed. While the daemon says it is still starting, the
+  script waits up to `STARTING_TRIES` x `HEALTH_INTERVAL` (defaults 300 x 2,
+  so 10 minutes), and those probes do not spend `HEALTH_TRIES`. If startup
+  then fails, or the daemon is still starting when that wait ends, `.old` is
+  put back. The sentinel passes only if its unit stays active for the whole
+  window, so a binary that crashes a moment after start is rolled back. A
+  successful sentinel deploy therefore always takes the full window (about 30
+  seconds by default). The knobs must be plain decimal integers with no sign
+  and no leading zeros: `HEALTH_TRIES` and `STARTING_TRIES` from 1 to 9999,
   `HEALTH_INTERVAL` from 0 to 9999 (a bare `0` is valid; `05` is not). The
   script refuses anything else, including an empty value, before its first
   `gcloud` call, and quotes the rejected value in the message. A healthy
-  daemon that needs longer than the window is rolled back too: raise `HEALTH_TRIES` (for example `HEALTH_TRIES=60`) before
-  deploying to a slow host.
+  daemon that needs longer than the window is rolled back too: raise
+  `HEALTH_TRIES` (for example `HEALTH_TRIES=60`) before deploying to a slow
+  host, or `STARTING_TRIES` when startup itself takes longer than 10 minutes.
 - **Kubernetes:** `helm upgrade` with the published chart is what CI tests
   ([helm-install-upgrade.sh](../scripts/ci/helm-install-upgrade.sh)).
 

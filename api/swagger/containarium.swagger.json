@@ -11044,7 +11044,7 @@
     "/v1/upgrades/{upgradeId}": {
       "get": {
         "summary": "Poll upgrade status",
-        "description": "Returns the status of an upgrade started by TriggerUpgrade. Note: a local self-upgrade restarts the daemon and drops job state, returning 'unknown' afterward; compare the backend version in ListBackends to confirm.",
+        "description": "Returns the status of an upgrade started by TriggerUpgrade. Note: a local self-upgrade restarts the daemon and drops job state, returning 'unknown' afterward; compare the backend version in ListBackends to confirm. For an upgrade of a peer, set backend_id to that peer: the poll is forwarded to it.",
         "operationId": "ContainerService_GetUpgradeStatus",
         "responses": {
           "200": {
@@ -11065,6 +11065,13 @@
             "name": "upgradeId",
             "in": "path",
             "required": true,
+            "type": "string"
+          },
+          {
+            "name": "backendId",
+            "description": "Backend that runs the upgrade: the backend_id given to TriggerUpgrade.\nEmpty = the local daemon; a peer id forwards the poll to that peer, which\nkeeps the job in its own memory. #4824.",
+            "in": "query",
+            "required": false,
             "type": "string"
           }
         ],

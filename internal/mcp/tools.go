@@ -656,13 +656,17 @@ func (s *Server) registerTools() {
 		},
 		{
 			Name:        "get_upgrade_status",
-			Description: "Poll an upgrade started by upgrade_backend. Returns the status (in_progress, completed, failed, noop, unknown), the version at trigger time, and any error. Note: a successful LOCAL upgrade restarts the daemon and drops the job, so this returns 'unknown' afterward — compare the backend version in list_backends to confirm.",
+			Description: "Poll an upgrade started by upgrade_backend. Returns the status (in_progress, completed, failed, noop, unknown), the version at trigger time, and any error. For an upgrade of a peer, pass the same backend_id as to upgrade_backend. Note: a successful upgrade restarts the daemon and drops the job, so this returns 'unknown' afterward — compare the backend version in list_backends to confirm.",
 			InputSchema: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
 					"upgrade_id": map[string]interface{}{
 						"type":        "string",
 						"description": "Upgrade id returned by upgrade_backend.",
+					},
+					"backend_id": map[string]interface{}{
+						"type":        "string",
+						"description": "Backend that runs the upgrade, as passed to upgrade_backend. Empty = the local/primary daemon.",
 					},
 				},
 				"required": []string{"upgrade_id"},
@@ -3117,7 +3121,8 @@ func handleGetUpgradeStatus(client API, args map[string]interface{}) (string, er
 	if upgradeID == "" {
 		return "", fmt.Errorf("upgrade_id is required")
 	}
-	resp, err := client.GetUpgradeStatus(upgradeID)
+	backendID, _ := args["backend_id"].(string)
+	resp, err := client.GetUpgradeStatus(upgradeID, backendID)
 	if err != nil {
 		return "", fmt.Errorf("failed to get upgrade status: %w", err)
 	}
@@ -3135,7 +3140,7 @@ func handleGetUpgradeStatus(client API, args map[string]interface{}) (string, er
 		result += fmt.Sprintf("Error:    %s\n", resp.Error)
 	}
 	if resp.Status == "unknown" {
-		result += "\n(unknown id — if you just triggered a local upgrade, the daemon restarted and dropped the job; confirm via list_backends.)\n"
+		result += "\n(unknown id — if the upgrade succeeded, the daemon restarted and dropped the job; confirm via list_backends. A job on a peer is found only with its backend_id.)\n"
 	}
 	return result, nil
 }

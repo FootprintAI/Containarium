@@ -112,12 +112,14 @@ All container operations follow the same pattern:
 A read and a delete choose the box by the same rule:
 
 1. The box on the daemon that is asked, if it has one.
-2. Otherwise the box of the last create this daemon sent to a backend, when the box listed elsewhere is known to be older than that create.
+2. Otherwise the last create this daemon sent to a backend decides. A box listed elsewhere that is known to be newer than that create replaces it; beside boxes known to be older, the create's own box is meant. A box is older when it was listed before the create was sent, or when its creation time says so; newer when its creation time says so.
 3. Otherwise the box the only listing backend has.
 
-If several backends list a box and none of these decides, a read answers the same one each time, and a delete is refused: nothing is removed, and the error names the backends. This includes one box seen twice, because a peer lists the boxes of its own peers too: backend ids are each daemon's own names, so the daemon cannot prove that two entries are the same box. A delete is also refused when:
+When it cannot be told whether a box listed elsewhere is older or newer than the create, a read reports the create, and a delete is refused, with `force` too.
 
-- the backend the last create was sent to cannot be reached, and the box another backend lists is not known to be older;
+If several backends list a box and none of these decides, a read answers the same one each time, and a delete is refused: nothing is removed, and the error names the backends. This includes one box seen twice, because a peer lists the boxes of its own peers too: backend ids are each daemon's own names, so the daemon cannot prove that two entries are the same box. It holds with a create to compare with as well: a read then takes such an entry for the box of the backend it names, but a delete is refused unless the entry is known to be older than the create. A delete is also refused when:
+
+- the backend the last create was sent to cannot be reached, and the box another backend lists is not known to be older or newer;
 - another delete was sent to a different backend, and is still running or ended in the last 10 minutes, with no create since. A repeated request must not remove the box that is left. A delete that found no box, or that the peer answered with a client error (4xx, except a timeout), does not count; one that failed in any other way may still have removed the box, and counts. Deletes that name a backend, and those the daemon makes itself, such as an expired TTL, do not count.
 
 If the daemon has a box of the user and cannot delete it, or cannot tell whether it has one, that error is the answer and no peer is asked.

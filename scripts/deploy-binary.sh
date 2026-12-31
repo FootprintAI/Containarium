@@ -36,9 +36,13 @@ set -euo pipefail
 # shellcheck source=lib/deploy-install.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/deploy-install.sh"
 
-# Reject bad HEALTH_TRIES / HEALTH_INTERVAL before any build, scp or ssh
-# (deploy_install_cmd validates again when it builds the install command).
+# Reject bad HEALTH_TRIES / HEALTH_INTERVAL / STARTING_TRIES before any build,
+# scp or ssh (deploy_install_cmd validates again when it builds the install command).
 if ! knob_err="$(deploy_validate_knobs "${HEALTH_TRIES-15}" "${HEALTH_INTERVAL-2}")"; then
+    echo "ERROR: $knob_err" >&2
+    exit 1
+fi
+if ! knob_err="$(deploy_validate_starting_tries "${STARTING_TRIES-300}")"; then
     echo "ERROR: $knob_err" >&2
     exit 1
 fi
@@ -58,12 +62,16 @@ SENTINEL_SERVICE="${SENTINEL_SERVICE:-containarium-sentinel}"
 # the sentinel has no such endpoint, so its check is the unit staying active
 # for the whole window (#3108).
 # The window is HEALTH_TRIES x HEALTH_INTERVAL (defaults 15 x 2s = 30s). For
-# the primary URL check, a healthy daemon that needs longer than that to start
-# is rolled back like a broken one, so raise HEALTH_TRIES for slow hosts. The
-# sentinel must be active on its first probe; HEALTH_TRIES only sets how long
-# an active sentinel is watched. Both are plain integers
-# without leading zeros: HEALTH_TRIES 1-9999, HEALTH_INTERVAL 0-9999 (a bare 0
-# is valid); anything else is rejected before the first remote call.
+# the primary URL check, a 200 that says "starting":true is not healthy yet.
+# Those probes wait up to STARTING_TRIES x HEALTH_INTERVAL (default 300 x 2s,
+# 10 minutes) and do not spend HEALTH_TRIES. A body without that field still
+# counts on the first successful check. A daemon that needs longer than the
+# window, or that is still starting when STARTING_TRIES runs out, is rolled
+# back. The sentinel must be active on its first probe; HEALTH_TRIES only sets
+# how long an active sentinel is watched. The counts are plain integers
+# without leading zeros: HEALTH_TRIES and STARTING_TRIES 1-9999,
+# HEALTH_INTERVAL 0-9999 (a bare 0 is valid); anything else is rejected before
+# the first remote call.
 # See scripts/lib/deploy-install.sh.
 # Service names and health URLs end up inside single quotes in the remote
 # command: they come from operator env and must not contain a single quote.

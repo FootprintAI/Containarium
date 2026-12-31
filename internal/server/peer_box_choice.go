@@ -24,21 +24,20 @@ import (
 
 // peerBoxChoice is which of the boxes peers list for a user is meant.
 type peerBoxChoice struct {
-	// box is the one a read reports; nil when no peer lists one.
+	// box is the listed one a read is about; nil when no peer lists one.
 	box *incus.ContainerInfo
-	// behindCreate: box is older than the forwarded create on record, so that
-	// create's peer is asked first (#4615).
-	behindCreate bool
-	// pastCreate: box is on another backend than that create and not older, and
-	// the create's peer lists none: the record no longer says what is current
-	// (#4250).
-	pastCreate bool
-	// candidates are the backends box was picked from. With more than one,
-	// nothing says that box is the one meant.
+	// order is how box stands to the forwarded create on record. Beside an
+	// older or an unclear one, that create is asked for first (#4615, #4825).
+	order boxOrdering
+	// listing are the backends that list a box of the user, ordered.
+	listing []string
+	// candidates are those box was picked from. With more than one, nothing
+	// says that box is the one meant.
 	candidates []string
-	// createUnreachable names the peer of the create on record when it cannot be
-	// reached and box is not known to be older: it may hold the box meant.
-	createUnreachable string
+	// relayed are the backends with an entry they got from a peer of their own,
+	// not known to be older than the create on record. It can be a box listed
+	// elsewhere, or another one: ids are each daemon's own names.
+	relayed []string
 	// unchecked are the backends that could not be listed.
 	unchecked []UnreachablePeer
 }
@@ -49,56 +48,40 @@ type peerBoxChoice struct {
 func (s *ContainerServer) choosePeerBox(authToken, username string, rec *forwardedCreation, atLoad []string) peerBoxChoice {
 	containers, unchecked := s.peerPool.ListContainers(authToken)
 	slices.SortFunc(unchecked, func(a, b UnreachablePeer) int { return strings.Compare(a.BackendID, b.BackendID) })
-	ch := peerBoxChoice{unchecked: unchecked}
+	ch := peerBoxChoice{unchecked: unchecked, order: boxOfCreate}
 	boxes := userBoxes(containers, username)
 	if len(boxes) == 0 {
 		return ch
 	}
-	pick := func(from []incus.ContainerInfo) {
-		ch.box = &from[0]
-		for i := range from {
-			ch.candidates = append(ch.candidates, from[i].BackendID)
+	for i := range boxes {
+		if id := boxes[i].BackendID; !slices.Contains(ch.listing, id) {
+			ch.listing = append(ch.listing, id)
 		}
 	}
 	if rec == nil {
-		pick(boxes)
+		ch.box, ch.candidates = &boxes[0], ch.listing
 		return ch
 	}
-
-	// The create's own box first, then those not known to be older than it.
-	var current []incus.ContainerInfo
-	listed := false
+	picked, order, _ := s.listedBox(rec, atLoad, username, boxes)
+	ch.box, ch.order, ch.candidates = &picked, order, []string{picked.BackendID}
 	for i := range boxes {
+		id := boxes[i].BackendID
 		switch {
-		case boxes[i].BackendID == rec.backendID:
-			listed = true
-			current = slices.Insert(current, 0, boxes[i])
-		case !s.olderThanCreate(rec, atLoad, boxes[i].BackendID):
-			current = append(current, boxes[i])
-		}
-	}
-	switch {
-	case len(current) == 0:
-		pick(boxes)
-		ch.behindCreate = true
-	case listed:
-		pick(current)
-	default:
-		pick(current)
-		if s.peerPool.Get(rec.backendID) == nil ||
-			slices.ContainsFunc(unchecked, func(u UnreachablePeer) bool { return u.BackendID == rec.backendID }) {
-			ch.createUnreachable = rec.backendID
-		} else {
-			ch.pastCreate = true
+		case boxes[i].RelayedFrom != "":
+			if !slices.Contains(ch.relayed, id) && !s.olderThanCreate(rec, atLoad, id) {
+				ch.relayed = append(ch.relayed, id)
+			}
+		case order == boxNewer && id != rec.backendID && !slices.Contains(ch.candidates, id) && s.boxOrder(rec, atLoad, &boxes[i]) == boxNewer:
+			ch.candidates = append(ch.candidates, id)
 		}
 	}
 	return ch
 }
 
-// userBoxes returns username's boxes among those peers list, one per backend and
-// ordered by backend. The entries of two peers can be one box, as a peer lists
-// the boxes of its own peers too. Backend ids are each daemon's own names, so
-// nothing listed proves it, and they are kept apart.
+// userBoxes returns the entries for username among those peers list, ordered by
+// backend. The entries of two peers can be one box, as a peer lists the boxes of
+// its own peers too. Backend ids are each daemon's own names, so nothing listed
+// proves it, and they are kept apart.
 func userBoxes(containers []incus.ContainerInfo, username string) []incus.ContainerInfo {
 	var boxes []incus.ContainerInfo
 	for _, c := range containers {
@@ -107,7 +90,7 @@ func userBoxes(containers []incus.ContainerInfo, username string) []incus.Contai
 		}
 	}
 	slices.SortStableFunc(boxes, func(a, b incus.ContainerInfo) int { return strings.Compare(a.BackendID, b.BackendID) })
-	return slices.CompactFunc(boxes, func(a, b incus.ContainerInfo) bool { return a.BackendID == b.BackendID })
+	return boxes
 }
 
 // nameBackendHint tells a refused caller how to delete one of the boxes.
@@ -142,33 +125,52 @@ func (s *ContainerServer) choosePeerDelete(ctx context.Context, req *pb.DeleteCo
 	default:
 		return d, nil
 	}
-	if ch.behindCreate {
+	// A read may take a relayed entry for the box its backend lists. A delete
+	// does not: it is refused while the entry can be a second box (#4803).
+	if ch.box != nil && rec != nil && (ch.order == boxOlder || ch.order == boxUnclear || ch.box.RelayedFrom != "" || len(ch.relayed) > 0) {
+		// What is left to delete if the create is not.
+		others := slices.DeleteFunc(slices.Clone(ch.listing), func(id string) bool { return id == rec.backendID })
 		c, gone := s.askForwardedCreation(ctx, req.Username, rec)
 		switch {
-		case c != nil:
-			d.backendID = rec.backendID
-			ch.candidates = nil
 		case gone:
-			// The create left nothing, so the listed box is what a read
-			// reports.
+			// The create left nothing, so a listed box is what a read reports.
 			s.forgetForwardedCreation(req.Username, rec)
+			if ch.order == boxOfCreate {
+				// Until now a read named the create's backend.
+				return d, status.Errorf(codes.Unavailable, "nothing was deleted for %q: backend %q no longer has its box, and another box is listed on %s; read it again, then try again", req.Username, rec.backendID, quotedList(others))
+			}
+			d.backendID, ch.candidates = others[0], others
+		case len(ch.relayed) > 0 && ch.order != boxUnclear:
+			ch.candidates = ch.listing
+			if ch.order == boxOfCreate && !slices.Contains(ch.listing, rec.backendID) {
+				ch.candidates = append([]string{rec.backendID}, ch.listing...)
+			}
+			return d, moreThanOneBox(req.Username, ch.candidates)
+		case ch.order == boxUnclear:
+			// With force either (#4825).
+			return d, status.Errorf(codes.FailedPrecondition, "nothing was deleted for %q: there is a box on backend %q and a create sent to backend %q, and it cannot be told which is newer: %s",
+				req.Username, ch.box.BackendID, rec.backendID, nameBackendHint)
+		case c != nil:
+			d.backendID, ch.candidates = rec.backendID, nil
 		case !req.Force:
-			return d, fmt.Errorf("cannot confirm delete for %q: backend %q, which its create was sent to, gave no usable answer; the box on %q was not deleted (a delete with force removes that older box only)", req.Username, rec.backendID, ch.box.BackendID)
+			return d, fmt.Errorf("cannot confirm delete for %q: backend %q, which its create was sent to, gave no usable answer; the box on %q was not deleted (a delete with force removes that older box only)", req.Username, rec.backendID, others[0])
 		default:
 			// Force removes the older box and nothing else: the create's
 			// record stays, as it may still have a box.
+			d.backendID, ch.candidates = others[0], others
 			d.unansweredCreate = rec.backendID
 		}
 	}
 	if len(ch.candidates) > 1 {
-		return d, status.Errorf(codes.FailedPrecondition, "more than one backend lists a box of user %q (%s); they may be the same box or different ones, and it is not known which is meant; nothing was deleted: %s",
-			req.Username, quotedList(ch.candidates), nameBackendHint)
-	}
-	if ch.createUnreachable != "" {
-		return d, status.Errorf(codes.Unavailable, "cannot confirm delete for %q: backend %q, which its last create was sent to, cannot be reached; the box on %q was not deleted: try again, or %s",
-			req.Username, ch.createUnreachable, d.backendID, nameBackendHint)
+		return d, moreThanOneBox(req.Username, ch.candidates)
 	}
 	return d, nil
+}
+
+// moreThanOneBox refuses a delete that several backends' boxes could be meant by.
+func moreThanOneBox(username string, backends []string) error {
+	return status.Errorf(codes.FailedPrecondition, "more than one backend lists a box of user %q (%s); they may be the same box or different ones, and it is not known which is meant; nothing was deleted: %s",
+		username, quotedList(backends), nameBackendHint)
 }
 
 // message is the reply to a delete sent as d says.

@@ -3,6 +3,7 @@ package server
 import (
 	"sync/atomic"
 	"testing"
+	"time"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -57,11 +58,12 @@ func TestGetContainer_BoxAppearingAfterTheCreateWasSentIsNotOlder(t *testing.T) 
 		id:  "other",
 		get: aliceAnswer(pb.ContainerState_CONTAINER_STATE_ERROR, pullFailure),
 		onCreate: func() {
-			joinPeer(t, s.peerPool, peerScript{id: "remote", list: aliceListed})
+			joinPeer(t, s.peerPool, peerScript{id: "remote", list: aliceCreated(time.Now().Add(-time.Minute))})
 		},
 	})
 
 	createAlice(t, s, "other")
+	backdateCreate(s, time.Hour)
 
 	wantAlice(t, s, pb.ContainerState_CONTAINER_STATE_RUNNING, "remote", "")
 	if got := recordedBackend(s); got != "" {
