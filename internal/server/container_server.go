@@ -3848,7 +3848,7 @@ func (s *ContainerServer) GetMetrics(ctx context.Context, req *pb.GetMetricsRequ
 				if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
 					unreachableBackends = append(unreachableBackends, &pb.UnreachableBackend{
 						BackendId: peer.ID,
-						Reason:    "peer marked unhealthy by sentinel",
+						Reason:    peer.unhealthyReason(),
 					})
 					continue
 				}

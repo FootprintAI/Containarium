@@ -24,8 +24,9 @@ func localUnhealthyReason(healthy bool) pb.BackendUnhealthyReason {
 	return pb.BackendUnhealthyReason_BACKEND_UNHEALTHY_REASON_DRIVER_ERROR
 }
 
-// peerUnhealthyReason is the reason for a tunnel peer. healthy is the
-// sentinel's verdict from discovery and lastSeen is when the peer was last
+// peerUnhealthyReason is the reason for a peer. healthy is the sentinel's
+// verdict from discovery, or this daemon's own probe for a static peer, and
+// lastSeen is when the peer was last
 // reported healthy (PeerClient.LastSeenAt), zero if it never was.
 func peerUnhealthyReason(healthy bool, lastSeen time.Time) pb.BackendUnhealthyReason {
 	switch {
