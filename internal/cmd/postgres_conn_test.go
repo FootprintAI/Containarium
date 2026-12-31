@@ -3,9 +3,11 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"strings"
@@ -134,6 +136,53 @@ func TestDaemonPostgresLookup(t *testing.T) {
 	}
 	if len(logs) != 1 || !strings.Contains(logs[0], "192.0.2.242") {
 		t.Errorf("logged %q, want the detected address once", logs)
+	}
+}
+
+// The first lookup warns about the compiled-in default password only when it
+// finds the container, so a retry that finds it has to warn, once (#4827).
+func TestDaemonPostgresLookupWarnsOnceAboutTheDefaultPassword(t *testing.T) {
+	const warning = "WARNING: Postgres password defaulting to the compiled-in dev value"
+	cases := []struct {
+		name, env, value string
+		want             int
+	}{
+		{name: "default password", want: 1},
+		{name: "configured password", env: "CONTAINARIUM_POSTGRES_PASSWORD", value: "s3cret"},
+		{name: "connection string from the environment", env: "CONTAINARIUM_POSTGRES_URL", value: "postgres://u:p@db.example.com:5432/x"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stubCorePostgresHost(t, nil, errors.New("must not open another client"))
+			if tc.env != "" {
+				t.Setenv(tc.env, tc.value)
+			}
+			var out bytes.Buffer
+			orig := log.Writer()
+			log.SetOutput(&out)
+			t.Cleanup(func() { log.SetOutput(orig) })
+
+			host := &fakePostgresHost{findErr: errors.New("not found")}
+			lookup := newDaemonPostgresLookup(host, log.Printf)
+			if tc.env != "CONTAINARIUM_POSTGRES_URL" {
+				if _, err := lookup(); err == nil {
+					t.Fatal("lookup succeeded without a container")
+				}
+				if strings.Contains(out.String(), warning) {
+					t.Errorf("warned before a container was found:\n%s", out.String())
+				}
+			}
+
+			*host = fakePostgresHost{ip: "192.0.2.242"}
+			for range 3 {
+				if dsn, err := lookup(); err != nil || dsn == "" {
+					t.Fatalf("got dsn set=%t err=%v, want a DSN", dsn != "", err)
+				}
+			}
+			if got := strings.Count(out.String(), warning); got != tc.want {
+				t.Errorf("warned %d times, want %d; log:\n%s", got, tc.want, out.String())
+			}
+		})
 	}
 }
 
