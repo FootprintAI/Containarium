@@ -80,6 +80,8 @@ func TestCreateContainer_ForwardedCreateStopsWhenCallerCancelsDuringPeerList(t *
 
 	var targetCreates atomic.Int32
 	listingStarted := make(chan struct{})
+	releasePeer := make(chan struct{})
+	defer close(releasePeer)
 	s := asyncTestServer(&slowBoxes{release: make(chan struct{})})
 	s.peerPool, _ = fakePeerWith(t, peerScript{
 		onCreate: func() { targetCreates.Add(1) },
@@ -88,8 +90,9 @@ func TestCreateContainer_ForwardedCreateStopsWhenCallerCancelsDuringPeerList(t *
 		id: "other",
 		onList: func() {
 			close(listingStarted)
-			// Block until the caller cancels; context cancellation must abort this fetch.
-			<-ctx.Done()
+			// Block independently of caller cancellation; the peer listing must
+			// stop on cancel before this channel is released.
+			<-releasePeer
 		},
 	})
 
