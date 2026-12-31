@@ -1232,17 +1232,16 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 
 			if cancelled {
 				log.Printf("Async container creation for %q cancelled by delete request (provisioning aborted; any error above is a consequence of the delete, not a creation failure)", req.Username)
-				// The delete can land in the narrow window before the
-				// instance exists, in which case it deleted nothing and
-				// this goroutine went on to finish the box. Reap it —
-				// otherwise the caller's delete silently leaves behind the
-				// container it asked to remove.
-				if err == nil && info != nil {
-					if delErr := s.manager.Delete(req.Username, true); delErr != nil {
-						log.Printf("Async container creation for %q completed after its delete; removing it failed: %v", req.Username, delErr)
-					} else {
-						log.Printf("Async container creation for %q completed after its delete; removed the late box", req.Username)
-					}
+				// The delete can land before the instance exists, in which
+				// case it deleted nothing and this goroutine went on to
+				// finish the box, or to fail and leave a part of it. Reap
+				// either — otherwise the caller's delete silently leaves
+				// behind the container it asked to remove (#4806).
+				switch delErr := s.manager.Delete(req.Username, true); {
+				case delErr == nil:
+					log.Printf("Async container creation for %q ended after its delete; removed the late box", req.Username)
+				case !incus.IsNotFound(delErr):
+					log.Printf("Async container creation for %q ended after its delete; removing it failed: %v", req.Username, delErr)
 				}
 				return
 			}
@@ -1930,8 +1929,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		// Not found locally — try peers, unless the caller asked for this
 		// daemon's box only. A create that failed on this daemon is what a
 		// read reports, so its delete stays here too: a box of the user that
-		// a peer lists is not the one meant (#4793).
-		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil {
+		// a peer lists is not the one meant (#4793). The same holds for a
+		// create still in flight here, which reads CREATING (#4806).
+		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil && !cancelledCreate {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 			// A delete acts on what a read reports (#4615). Beside a box older
@@ -2001,6 +2001,14 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		if leftNothing {
 			return &pb.DeleteContainerResponse{
 				Message:       fmt.Sprintf("Failed create for user %s cleared; it left no container", req.Username),
+				ContainerName: containerName,
+			}, nil
+		}
+		// The create has no instance yet: cancelling it is the delete, and
+		// its goroutine removes what it goes on to make.
+		if noInstance && cancelledCreate {
+			return &pb.DeleteContainerResponse{
+				Message:       fmt.Sprintf("Creation for user %s cancelled; anything it goes on to create is removed", req.Username),
 				ContainerName: containerName,
 			}, nil
 		}
