@@ -33,10 +33,14 @@ func (h *heldK8sBoxes) Get(context.Context, box.BoxRef) (*box.BoxStatus, error) 
 	return &box.BoxStatus{Ref: box.BoxRef{Tenant: "alice", Name: aliceBox}, State: pb.ContainerState_CONTAINER_STATE_RUNNING}, nil
 }
 
-func (h *heldK8sBoxes) Delete(context.Context, box.BoxRef, bool) error {
+func (h *heldK8sBoxes) Delete(ctx context.Context, _ box.BoxRef, _ bool) error {
 	if h.deletes.Add(1) == 2 && h.holdRemoval != nil {
 		close(h.removing)
-		<-h.holdRemoval
+		select {
+		case <-h.holdRemoval:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -221,5 +225,32 @@ func TestDeleteContainer_NoCreateIsAcceptedWhileTheLateBoxIsRemoved(t *testing.T
 	}
 	if err := syncCreateAlice(h.s, jumpAccounts); err != nil {
 		t.Errorf("create after the removal: %v", err)
+	}
+}
+
+// #4849: the removal has a deadline. A backend delete that hangs until its
+// context expires must not keep the pending entry — and with it the refusal
+// of creates for the user — until a restart.
+func TestDeleteContainer_LateBoxRemovalHasADeadline(t *testing.T) {
+	jumpAccounts := stubJumpAccounts(t)
+	prev := lateBoxRemovalTimeout
+	lateBoxRemovalTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { lateBoxRemovalTimeout = prev })
+
+	h := newHeldK8sBoxes(t, nil)
+	h.holdRemoval, h.removing = make(chan struct{}), make(chan struct{})
+	h.start(t)
+	deleteAliceOK(t, h.s)
+	close(h.release)
+	select {
+	case <-h.removing:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the late box was never removed")
+	}
+
+	// holdRemoval is never released: only the deadline can end the removal.
+	waitCreateEnded(t, h.s)
+	if err := syncCreateAlice(h.s, jumpAccounts); err != nil {
+		t.Errorf("create after the removal deadline: %v", err)
 	}
 }
