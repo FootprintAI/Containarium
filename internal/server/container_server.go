@@ -1236,7 +1236,9 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 				// instance exists, in which case it deleted nothing and
 				// this goroutine went on to finish the box. Reap it —
 				// otherwise the caller's delete silently leaves behind the
-				// container it asked to remove.
+				// container it asked to remove. Only a create that succeeded
+				// made the box of this name: after a failure it may be a
+				// replacement created since the delete, so it is left.
 				if err == nil && info != nil {
 					if delErr := s.manager.Delete(req.Username, true); delErr != nil {
 						log.Printf("Async container creation for %q completed after its delete; removing it failed: %v", req.Username, delErr)
@@ -1930,8 +1932,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		// Not found locally — try peers, unless the caller asked for this
 		// daemon's box only. A create that failed on this daemon is what a
 		// read reports, so its delete stays here too: a box of the user that
-		// a peer lists is not the one meant (#4793).
-		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil {
+		// a peer lists is not the one meant (#4793). The same holds for a
+		// create still in flight here, which reads CREATING (#4806).
+		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil && !cancelledCreate {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 			// A delete acts on what a read reports (#4615). Beside a box older
@@ -2001,6 +2004,14 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		if leftNothing {
 			return &pb.DeleteContainerResponse{
 				Message:       fmt.Sprintf("Failed create for user %s cleared; it left no container", req.Username),
+				ContainerName: containerName,
+			}, nil
+		}
+		// The create has no instance yet: cancelling it is the delete, and
+		// its goroutine removes the box it goes on to finish.
+		if noInstance && cancelledCreate {
+			return &pb.DeleteContainerResponse{
+				Message:       fmt.Sprintf("Creation for user %s cancelled; a box it goes on to finish is removed", req.Username),
 				ContainerName: containerName,
 			}, nil
 		}
