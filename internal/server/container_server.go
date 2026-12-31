@@ -1967,7 +1967,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 	// "Async container creation failed", which reads in the journal exactly
 	// like a genuine create bug. Marking first (not after) matters: the
 	// misleading exec errors are produced by the delete itself.
-	cancelledCreate := s.cancelPendingCreation(req.Username)
+	// superseded: a newer create was accepted after the one cancelled here, so
+	// that older one does not keep the delete on this daemon (#4847).
+	cancelledCreate, superseded := s.claimPendingCreation(req.Username)
 	if cancelledCreate {
 		log.Printf("Delete for %q arrived while its creation was still provisioning; cancelling the create", req.Username)
 	}
@@ -2025,8 +2027,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		// read reports, so its delete stays here too: a box of the user that
 		// a peer lists is not the one meant (#4793). The same holds for a
 		// create still in flight here, which reads CREATING (#4806), and for
-		// one already cancelled that has not ended (#4838).
-		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil && !createInFlight {
+		// one already cancelled that has not ended (#4838). A newer create
+		// accepted since lets it go on, but only when this daemon has no box.
+		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil && (!createInFlight || superseded && noInstance) {
 			authToken := extractAuthToken(ctx)
 			var peer *PeerClient
 			var unreachablePeers []UnreachablePeer
@@ -2296,14 +2299,21 @@ func (s *ContainerServer) finishPublishedCreation(username string, read *Pending
 // of a failure, and Get/List stop reporting CREATING for a box that is being
 // torn down.
 func (s *ContainerServer) cancelPendingCreation(username string) bool {
+	cancelled, _ := s.claimPendingCreation(username)
+	return cancelled
+}
+
+// claimPendingCreation is cancelPendingCreation, also reporting whether a newer
+// create had been accepted when the entry was cancelled.
+func (s *ContainerServer) claimPendingCreation(username string) (cancelled, superseded bool) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	pending, exists := s.pendingCreations[username]
 	if !exists || pending.Done || pending.Cancelled {
-		return false
+		return false, false
 	}
 	pending.Cancelled = true
-	return true
+	return true, pending.superseded
 }
 
 // cancellingCreation returns the user's pending entry if a delete cancelled it
