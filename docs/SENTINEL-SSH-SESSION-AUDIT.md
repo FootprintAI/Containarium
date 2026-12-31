@@ -129,7 +129,7 @@ Re-running either adds no rows. `--reconcile` writes a `close_reason=unknown_orp
 
 ## Auditor procedure
 
-Run on each backend (these read the database directly, with `CONTAINARIUM_POSTGRES_URL` set):
+Run on each backend. These read the database directly and find the core PostgreSQL container by themselves; set `CONTAINARIUM_POSTGRES_URL` or `CONTAINARIUM_POSTGRES_URL_FILE` only if they do not, or if the database is elsewhere:
 
 ```bash
 # 1. The sessions in a period

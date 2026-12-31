@@ -11,9 +11,11 @@ var auditCmd = &cobra.Command{
 	Long: `Query historical audit-log entries and verify the tamper-evidence
 hash chain, and read an agent session's task trace.
 
-query, verify and verify-anchor read Postgres directly: they need
-CONTAINARIUM_POSTGRES_URL / _URL_FILE / _PASSWORD_FILE configured the same
-way the daemon reads it (see the operator runbook for the DSN options).
+query, verify and verify-anchor read Postgres directly. On the daemon's host
+they find the core PostgreSQL container by themselves. If they do not, or the
+database is elsewhere, set CONTAINARIUM_POSTGRES_URL or
+CONTAINARIUM_POSTGRES_URL_FILE to its connection string (see the operator
+runbook for the DSN options).
 trace talks to the daemon (--server).`,
 }
 
