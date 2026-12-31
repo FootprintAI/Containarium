@@ -1266,15 +1266,24 @@ are accepted, on every address the host has. All IPv6 arriving on the bridge is
 dropped. `--persist` adds a boot unit; `--remove` takes out the rules and the unit.
 
 - Boxes no longer resolve names through the host. Install what a box needs first,
-  and give it the gateway by address, not by name.
+  and give it the gateway by address, not by name. A recipe that installs packages
+  fails on a box created after the limit.
 - It covers everything on the bridge, including the daemon's own service
-  containers. Do not use it on a host that serves public routes or other tenants.
+  containers: they lose name resolution too, so certificate issuance and package or
+  signature updates in them stop. Egress through the client's own connection, which
+  uses a relay on the bridge address, stops as well. Do not use the limit on a host
+  that serves public routes or other tenants.
+- It covers this bridge only, and needs iptables, ip6tables and Incus's nftables
+  firewall driver. The command refuses to run without that driver.
 - The allowed port serves the daemon's whole HTTP API, not only the gateway;
   authentication on that API still decides what a box can do with it.
-- It does not limit IPv4 traffic to other hosts. Keep the network policy, and check
+- It does not limit IPv4 traffic to other hosts, or to other containers on the same
+  bridge. Keep the network policy, and check
   with `containarium network-policy status` that it is enforcing.
-- Run it again after another tool changes the firewall: it moves its rules back
-  to the top.
+- Run it again after another tool changes or reloads the firewall: it puts its rules
+  back at the top. Nothing watches for this.
+- If the boot unit fails, boxes still start and the unit keeps retrying. After a
+  reboot, check `systemctl status containarium-bridge-limit-<bridge>`.
 
 ### Cloud metadata is denied by default
 

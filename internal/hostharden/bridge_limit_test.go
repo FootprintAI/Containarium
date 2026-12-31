@@ -56,7 +56,7 @@ func procIfInet6(t *testing.T, on bool) string {
 const wantV4 = `*filter
 :CTNR-BOX-incusbr0 - [0:0]
 -F CTNR-BOX-incusbr0
--A CTNR-BOX-incusbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A CTNR-BOX-incusbr0 -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j ACCEPT
 -A CTNR-BOX-incusbr0 -p udp --dport 67 -j ACCEPT
 -A CTNR-BOX-incusbr0 -p tcp --dport 8080 -j ACCEPT
 -A CTNR-BOX-incusbr0 -j DROP
@@ -172,10 +172,8 @@ func TestLimitBridge_RefusesBadInput(t *testing.T) {
 
 func TestUnlimitBridge(t *testing.T) {
 	jump := "-A INPUT -i incusbr0 -j CTNR-BOX-incusbr0\n"
-	chain := "-N CTNR-BOX-incusbr0\n"
 	f := &fakeTables{inputs: map[string]string{
-		"iptables INPUT": jump, "iptables CTNR-BOX-incusbr0": chain,
-		"ip6tables INPUT": jump, "ip6tables CTNR-BOX-incusbr0": chain,
+		"iptables INPUT": jump, "ip6tables INPUT": jump,
 		"ip6tables FORWARD": "-A FORWARD -i incusbr0 -j CTNR-BOX-incusbr0\n",
 	}}
 	if _, err := unlimitBridge(f.run, procIfInet6(t, true), "incusbr0", 5); err != nil {
@@ -201,8 +199,9 @@ func TestBridgeLimitUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"ExecStart=/usr/local/bin/containariumd hostharden limit-bridge --gateway-port 8080 --xtables-wait 30 incusbr0\n",
-		"Before=incus.service", "After=netfilter-persistent.service firewalld.service ufw.service",
+		"ExecStart=/usr/local/bin/containariumd hostharden limit-bridge --at-boot --gateway-port 8080 incusbr0\n",
+		"Before=incus.service", "After=netfilter-persistent.service nftables.service firewalld.service ufw.service",
+		"Restart=on-failure",
 	} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("unit lacks %q:\n%s", want, b)
@@ -210,5 +209,73 @@ func TestBridgeLimitUnit(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(f.calls, "\n"), "systemctl enable containarium-bridge-limit-incusbr0.service") {
 		t.Errorf("unit not enabled: %v", f.calls)
+	}
+}
+
+func TestRemoveBridgeLimitUnit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "u.service")
+	f := &fakeTables{}
+	if err := removeBridgeLimitUnit(f.run, path, "incusbr0"); err != nil || len(f.calls) != 0 {
+		t.Fatalf("no unit: err = %v, calls = %v; want nothing to do", err, f.calls)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeBridgeLimitUnit(f.run, path, "incusbr0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("unit file still there: %v", err)
+	}
+	want := "systemctl disable containarium-bridge-limit-incusbr0.service\nsystemctl daemon-reload"
+	if got := strings.Join(f.calls, "\n"); got != want {
+		t.Errorf("calls:\n%s\nwant:\n%s", got, want)
+	}
+	if err := removeBridgeLimitUnit(f.run, path, "../x"); err == nil {
+		t.Error("a bad bridge name must be refused")
+	}
+}
+
+func TestLimitBridge_IPv6RerunAndFailures(t *testing.T) {
+	f := &fakeTables{inputs: map[string]string{"ip6tables FORWARD": "-A FORWARD -i incusbr0 -j CTNR-BOX-incusbr0\n"}}
+	if _, err := limitBridge(f.run, procIfInet6(t, true), "incusbr0", 8080, 5); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.restores["ip6tables-restore"]; strings.Count(got, "-D FORWARD") != 1 || strings.Contains(got, "-D INPUT") {
+		t.Errorf("want only the existing FORWARD jump deleted:\n%s", got)
+	}
+	// Not being able to list the rules is an error, never "no rules".
+	f = &fakeTables{fail: map[string]error{"iptables": errors.New("permission denied")}}
+	if res, err := limitBridge(f.run, procIfInet6(t, false), "incusbr0", 8080, 5); err == nil || res.RuleInPlace {
+		t.Errorf("err = %v, RuleInPlace = %v; want an error and false", err, res.RuleInPlace)
+	}
+	f = &fakeTables{fail: map[string]error{"ip6tables-restore": errors.New("exit 2")}}
+	if res, err := limitBridge(f.run, procIfInet6(t, true), "incusbr0", 8080, 5); err == nil || !res.RuleInPlace {
+		t.Errorf("err = %v, RuleInPlace = %v; want an error with IPv4 in place", err, res.RuleInPlace)
+	}
+}
+
+func TestCheckBridgeLimitHost(t *testing.T) {
+	sys := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(sys, "class", "net", "incusbr0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		bridge, out string
+		err         error
+		wantErr     string
+	}{
+		"good":              {"incusbr0", `{"environment":{"firewall":"nftables"}}`, nil, ""},
+		"mistyped bridge":   {"incusbr", `{"environment":{"firewall":"nftables"}}`, nil, "no network interface"},
+		"xtables driver":    {"incusbr0", `{"environment":{"firewall":"xtables"}}`, nil, "nftables"},
+		"driver not stated": {"incusbr0", `{}`, nil, "nftables"},
+		"incus not there":   {"incusbr0", "", errors.New("exit 1"), "could not ask Incus"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := checkBridgeLimitHost(func(string, ...string) ([]byte, error) { return []byte(tc.out), tc.err }, sys, tc.bridge)
+			if (tc.wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
 	}
 }

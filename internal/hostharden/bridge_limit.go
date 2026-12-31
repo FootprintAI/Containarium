@@ -1,6 +1,7 @@
 package hostharden
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -60,8 +61,10 @@ var bridgeTools = []bridgeTool{
 	{name: "iptables", hooks: []hook{"INPUT"}, rules: func(port int) []string {
 		return []string{
 			// Replies to connections the host opened to a box (SSH, the
-			// daemon's own calls).
-			"-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+			// daemon's own calls). Only the reply direction: without it, a
+			// connection a box opened before the limit went in would keep
+			// working, SSH and DNS to the host included.
+			"-m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j ACCEPT",
 			"-p udp --dport 67 -j ACCEPT", // DHCP
 			fmt.Sprintf("-p tcp --dport %d -j ACCEPT", port),
 			"-j DROP",
@@ -193,6 +196,43 @@ func restore(run runner, tool string, lines []string, xtWait int) error {
 	return nil
 }
 
+// CheckBridgeLimitHost reports why the limit would not hold on this host: the
+// bridge does not exist (a mistyped name would protect nothing), or Incus uses
+// its xtables firewall driver, which puts its own DNS and DHCP rules above
+// this chain each time the bridge starts. With the nftables driver Incus keeps
+// a separate table, and a drop here is final.
+//
+// Do not call it from the boot unit: that runs before Incus, and asking Incus
+// anything there would wait for a service that is waiting for the unit.
+func CheckBridgeLimitHost(bridge string) error {
+	return checkBridgeLimitHost(timeoutRunner(probeTimeout), "/sys", bridge)
+}
+
+func checkBridgeLimitHost(run runner, sysRoot, bridge string) error {
+	if err := checkBridgeLimit(bridge, 1); err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(sysRoot, "class", "net", bridge)); err != nil {
+		return fmt.Errorf("no network interface named %q on this host: %w", bridge, err)
+	}
+	out, err := run("incus", "query", "/1.0")
+	if err != nil {
+		return fmt.Errorf("could not ask Incus for its firewall driver: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	var server struct {
+		Environment struct {
+			Firewall string `json:"firewall"`
+		} `json:"environment"`
+	}
+	if err := json.Unmarshal(out, &server); err != nil {
+		return fmt.Errorf("parse Incus server info: %w", err)
+	}
+	if d := server.Environment.Firewall; d != "nftables" {
+		return fmt.Errorf("the Incus firewall driver is %q: it would reopen DNS above this limit when the bridge starts (need nftables)", d)
+	}
+	return nil
+}
+
 func bridgeLimitUnit(bridge string) string { return "containarium-bridge-limit-" + bridge + ".service" }
 
 // BridgeLimitUnitPath is the boot unit that re-applies the limit for bridge.
@@ -202,7 +242,9 @@ func BridgeLimitUnitPath(bridge string) string {
 
 // InstallBridgeLimitUnit writes and enables that unit. It runs before Incus
 // starts any box; the rules match an interface name, so the bridge does not
-// have to exist yet.
+// have to exist yet. If it fails, Incus still starts: tying Incus to the unit
+// would also stop every box when the unit is stopped. It retries until it
+// succeeds instead.
 func InstallBridgeLimitUnit(containariumBin, bridge string, gatewayPort int) error {
 	return installBridgeLimitUnit(defaultRunner, BridgeLimitUnitPath(bridge), containariumBin, bridge, gatewayPort)
 }
@@ -214,17 +256,20 @@ func installBridgeLimitUnit(run runner, unitPath, containariumBin, bridge string
 	unit := fmt.Sprintf(`[Unit]
 Description=Limit what boxes on %[2]s can reach on this host
 Before=incus.service containarium.service
-After=netfilter-persistent.service firewalld.service ufw.service
+After=netfilter-persistent.service nftables.service firewalld.service ufw.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
-ExecStart=%[1]s hostharden limit-bridge --gateway-port %[3]d --xtables-wait %[4]d %[2]s
+ExecStart=%[1]s hostharden limit-bridge --at-boot --gateway-port %[3]d %[2]s
 RemainAfterExit=yes
-TimeoutStartSec=90
+TimeoutStartSec=180
+Restart=on-failure
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
-`, containariumBin, bridge, port, BootXtablesWait)
+`, containariumBin, bridge, port)
 	if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil { // #nosec G306 -- a systemd unit is world-readable and holds no secret
 		return fmt.Errorf("write %s: %w", unitPath, err)
 	}
@@ -238,12 +283,24 @@ WantedBy=multi-user.target
 
 // RemoveBridgeLimitUnit disables and deletes the boot unit, if there is one.
 func RemoveBridgeLimitUnit(bridge string) error {
-	path := BridgeLimitUnitPath(bridge)
+	return removeBridgeLimitUnit(defaultRunner, BridgeLimitUnitPath(bridge), bridge)
+}
+
+func removeBridgeLimitUnit(run runner, path, bridge string) error {
+	if err := checkBridgeLimit(bridge, 1); err != nil {
+		return err
+	}
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if out, err := defaultRunner("systemctl", "disable", bridgeLimitUnit(bridge)); err != nil {
+	if out, err := run("systemctl", "disable", bridgeLimitUnit(bridge)); err != nil {
 		return fmt.Errorf("systemctl disable: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	return os.Remove(path)
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	if out, err := run("systemctl", "daemon-reload"); err != nil {
+		return fmt.Errorf("systemctl daemon-reload: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
