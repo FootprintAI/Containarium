@@ -1104,11 +1104,13 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
+	asked := time.Now()
 	resp, err := pc.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	clock := newPeerClock(asked, time.Now(), resp.Header)
 
 	body, err := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
 	if err != nil {
@@ -1132,6 +1134,8 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 			Labels    map[string]string `json:"labels"`
 			GpuDevice string            `json:"gpuDevice"`
 			BackendID string            `json:"backendId"`
+			// A quoted integer from protojson; json.Number takes a bare one too.
+			CreatedAt json.Number `json:"createdAt"`
 			// A pointer so a peer that predates the field (omits it) is
 			// distinguishable from an explicit false (#2858).
 			PodmanEnabled *bool `json:"podmanEnabled"`
@@ -1159,7 +1163,18 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 		// flag was recorded.
 		podmanEnabled := c.PodmanEnabled == nil || *c.PodmanEnabled
 
+		createdAt, _ := c.CreatedAt.Int64() // 0, "not known", when absent
+		earliest, latest := clock.created(createdAt)
+		relayedFrom := ""
+		if createdAt == relayedCreatedAt {
+			relayedFrom = c.BackendID
+		}
+
 		containers = append(containers, incus.ContainerInfo{
+			CreatedEarliest: earliest,
+			CreatedLatest:   latest,
+			RelayedFrom:     relayedFrom,
+
 			Name:          c.Name,
 			PodmanEnabled: podmanEnabled,
 			State:         state,
@@ -1548,6 +1563,13 @@ func (pc *PeerClient) ForwardContainerTraffic(authToken string, path string) ([]
 // distinction report a container as gone when its backend is merely
 // unreachable right now).
 func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, []UnreachablePeer) {
+	peer, _, unreachable := pp.findContainerOnPeer(username, authToken)
+	return peer, unreachable
+}
+
+// findContainerOnPeer is FindContainerPeer that also returns the box as that
+// peer lists it; it is the zero value when no peer has it.
+func (pp *PeerPool) findContainerOnPeer(username, authToken string) (*PeerClient, incus.ContainerInfo, []UnreachablePeer) {
 	containerName := username + "-container"
 	var unreachable []UnreachablePeer
 	for _, peer := range pp.Peers() {
@@ -1570,11 +1592,11 @@ func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, 
 		}
 		for _, c := range containers {
 			if c.Name == containerName {
-				return peer, unreachable
+				return peer, c, unreachable
 			}
 		}
 	}
-	return nil, unreachable
+	return nil, incus.ContainerInfo{}, unreachable
 }
 
 // extractHost extracts the hostname/IP from a URL like "http://10.128.0.5:8081"

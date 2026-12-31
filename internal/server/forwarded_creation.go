@@ -29,7 +29,8 @@ import (
 // failed, while that box is listed (#4615); while the create's peer cannot
 // answer, a read is an error, not that box (#4791). The other peers are listed before
 // the create is sent, so a box that appears afterwards is not counted as older,
-// and the record is stored as soon as the create is accepted (#4790).
+// and the record is stored as soon as the create is accepted (#4790). A box no
+// list named by then is placed by its creation time (#4825, boxOrder).
 //
 // The record lives in memory (s.forwardedCreations, keyed by username):
 // a restart forgets it, and GetContainer then falls back to the list lookup.
@@ -61,6 +62,8 @@ type forwardedCreation struct {
 	// listedBefore names the other peers that listed the user's box before this
 	// create was sent (#4615). Not changed once the record is stored.
 	listedBefore []string
+	// sentAt is when this create was sent. Not changed once stored either.
+	sentAt time.Time
 }
 
 // olderBoxBackends returns the backends whose box of the user is older than
@@ -102,10 +105,11 @@ func (s *ContainerServer) nextForwardedCreationSeq() uint64 {
 
 // applyForwardedCreation records how the create numbered seq was accepted: in
 // flight on backendID, or, with "", leaving nothing to track here.
-// listedBefore is what otherPeersListing found for it. It returns
-// nil, leaving the record as it was, if a newer create of username has been
-// applied, or if a delete sent after this create has acted on backendID.
-func (s *ContainerServer) applyForwardedCreation(username string, seq uint64, backendID string, listedBefore ...string) *forwardedCreation {
+// sentAt is when it was sent, and listedBefore what otherPeersListing found
+// just before. It returns nil, leaving the record as it was, if a newer create
+// of username has been applied, or if a delete sent after this create has acted
+// on backendID.
+func (s *ContainerServer) applyForwardedCreation(username string, seq uint64, backendID string, sentAt time.Time, listedBefore ...string) *forwardedCreation {
 	s.forwardedMu.Lock()
 	defer s.forwardedMu.Unlock()
 	if backendID != "" && seq < s.forwardedDeletes[username][backendID] {
@@ -114,18 +118,18 @@ func (s *ContainerServer) applyForwardedCreation(username string, seq uint64, ba
 	cur := s.forwardedCreations[username]
 	if cur != nil && cur.seq > seq {
 		if backendID != "" && backendID != cur.backendID && (cur.older == nil || cur.older.seq < seq) {
-			cur.older = &forwardedCreation{backendID: backendID, seq: seq, listedBefore: listedBefore}
+			cur.older = &forwardedCreation{backendID: backendID, seq: seq, sentAt: sentAt, listedBefore: listedBefore}
 		}
 		return nil
 	}
 	if s.forwardedCreations == nil {
 		s.forwardedCreations = map[string]*forwardedCreation{}
 	}
-	rec := &forwardedCreation{backendID: backendID, seq: seq, listedBefore: listedBefore}
+	rec := &forwardedCreation{backendID: backendID, seq: seq, sentAt: sentAt, listedBefore: listedBefore}
 	if cur != nil {
 		older := cur.older
 		if cur.backendID != "" {
-			older = &forwardedCreation{backendID: cur.backendID, seq: cur.seq, listedBefore: cur.listedBefore}
+			older = &forwardedCreation{backendID: cur.backendID, seq: cur.seq, sentAt: cur.sentAt, listedBefore: cur.listedBefore}
 		}
 		// On the same peer the newer create replaces the older one.
 		if older != nil && older.backendID != backendID {
