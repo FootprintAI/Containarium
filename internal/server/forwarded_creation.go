@@ -26,7 +26,9 @@ import (
 //
 // A box another peer listed before the create was sent is older than the
 // create, so it does not replace it: the create stays visible, in flight or
-// failed, while that box is listed (#4615).
+// failed, while that box is listed (#4615). The other peers are listed before
+// the create is sent, so a box that appears afterwards is not counted as older,
+// and the record is stored as soon as the create is accepted (#4790).
 //
 // The record lives in memory (s.forwardedCreations, keyed by username):
 // a restart forgets it, and GetContainer then falls back to the list lookup.
@@ -55,13 +57,13 @@ type forwardedCreation struct {
 	// flight on another peer: a delete that removes this one brings it back
 	// (#4558). Guarded by forwardedMu.
 	older *forwardedCreation
-	// listedBefore names the other peers that listed the user's box when this
-	// create was accepted (#4615). Not changed once the record is stored.
+	// listedBefore names the other peers that listed the user's box before this
+	// create was sent (#4615). Not changed once the record is stored.
 	listedBefore []string
 }
 
 // olderBoxBackends returns the backends whose box of the user is older than
-// rec's create: they listed it when the create was accepted, or a create sent
+// rec's create: they listed it before the create was sent, or a create sent
 // there earlier is still recorded. It returns nil for a nil rec. The answer is
 // a copy, since a delete or a late reply changes rec.older.
 func (s *ContainerServer) olderBoxBackends(rec *forwardedCreation) []string {
@@ -78,12 +80,13 @@ func (s *ContainerServer) olderBoxBackends(rec *forwardedCreation) []string {
 }
 
 // otherPeersListing returns the peers other than target that list username's
-// box. A peer that cannot be listed is left out.
+// box. target is not listed: its box is the create's own. A peer that cannot be
+// listed is left out.
 func (s *ContainerServer) otherPeersListing(authToken, username, target string) []string {
-	containers, _ := s.peerPool.ListContainers(authToken)
+	containers, _ := s.peerPool.listContainersExcept(authToken, target)
 	var ids []string
 	for _, c := range containers {
-		if c.Name == username+"-container" && c.BackendID != target {
+		if c.Name == username+"-container" {
 			ids = append(ids, c.BackendID)
 		}
 	}

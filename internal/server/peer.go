@@ -16,6 +16,7 @@ import (
 	neturl "net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1028,7 +1029,13 @@ type UnreachablePeer struct {
 // containers" instead of the two looking identical (#1902).
 // Each container gets a backend_id field set to the peer's ID.
 func (p *PeerPool) ListContainers(authToken string) ([]incus.ContainerInfo, []UnreachablePeer) {
-	peers := p.Peers()
+	return p.listContainersExcept(authToken, "")
+}
+
+// listContainersExcept is ListContainers without the peer skipID: that peer is
+// neither asked nor reported unreachable.
+func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.ContainerInfo, []UnreachablePeer) {
+	peers := slices.DeleteFunc(p.Peers(), func(pc *PeerClient) bool { return pc.ID == skipID })
 	if len(peers) == 0 {
 		return nil, nil
 	}
