@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/footprintai/containarium/internal/client"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"github.com/spf13/cobra"
 )
 
@@ -84,11 +85,11 @@ func deleteBox(username string, force bool) error {
 	return nil
 }
 
-// printForcedDelete shows the daemon's message for a forced delete, which can
-// remove less than was asked for and says so there (#4794).
-func printForcedDelete(force bool, message string) {
-	if force && message != "" {
-		fmt.Println(message)
+// printLeftCreate shows the daemon's message when a forced delete removed an
+// older box and left a newer create in place (#4794).
+func printLeftCreate(resp *pb.DeleteContainerResponse) {
+	if resp.GetUnconfirmedCreateBackendId() != "" {
+		fmt.Println(resp.GetMessage())
 	}
 }
 
@@ -100,8 +101,8 @@ func deleteRemote(username string, force bool) error {
 	}
 	defer func() { _ = grpcClient.Close() }()
 
-	message, err := grpcClient.DeleteContainerWithMessage(username, force)
-	printForcedDelete(force, message)
+	resp, err := grpcClient.DeleteContainerWithResponse(username, force)
+	printLeftCreate(resp)
 	return err
 }
 
@@ -113,7 +114,7 @@ func deleteRemoteHTTP(username string, force bool) error {
 	}
 	defer func() { _ = httpClient.Close() }()
 
-	message, err := httpClient.DeleteContainerWithMessage(username, force)
-	printForcedDelete(force, message)
+	resp, err := httpClient.DeleteContainerWithResponse(username, force)
+	printLeftCreate(resp)
 	return err
 }

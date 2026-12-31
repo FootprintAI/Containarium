@@ -15975,6 +15975,10 @@
         "containerName": {
           "type": "string",
           "title": "Name of the deleted container"
+        },
+        "unconfirmedCreateBackendId": {
+          "type": "string",
+          "description": "Set only when a forced delete removed an older box and left a newer\ncreate in place: the backend that create was sent to, which gave no\nusable answer. That create is not cancelled and may still have or build a\nbox, so a caller that needs the box gone or replaced must not treat this\ndelete as having done that (#4794)."
         }
       },
       "title": "DeleteContainerResponse is the response from deleting a container"

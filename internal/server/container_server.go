@@ -2044,6 +2044,11 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 				case !req.Force:
 					s.uncancelPendingCreation(req.Username, cancelledCreate)
 					return nil, fmt.Errorf("cannot confirm delete for %q: backend %q, which its create was sent to, gave no usable answer; the box on %q was not deleted (a delete with force removes that older box only)", req.Username, fwdRec.backendID, peer.ID)
+				case !noInstance:
+					// This daemon has a box of its own that it failed to
+					// delete: that is the answer, and no other box goes.
+					s.uncancelPendingCreation(req.Username, cancelledCreate)
+					return nil, fmt.Errorf("failed to delete container: %w", err)
 				default:
 					// Force removes the older box and nothing else: the
 					// create's record stays, as it may still have a box.
@@ -2061,8 +2066,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 					msg += fmt.Sprintf(". Only that older box was removed: backend %q, which a newer create was sent to, gave no usable answer, so that create is not cancelled and may still have or build a box; check again once it answers", unansweredCreate)
 				}
 				return &pb.DeleteContainerResponse{
-					Message:       msg,
-					ContainerName: containerName,
+					Message:                    msg,
+					ContainerName:              containerName,
+					UnconfirmedCreateBackendId: unansweredCreate,
 				}, nil
 			}
 			// No peer lists it. A create this daemon forwarded may have failed

@@ -191,8 +191,11 @@ func (a *mcpDaemonAPI) GetContainer(username string) (*incus.ContainerInfo, erro
 }
 
 func (a *mcpDaemonAPI) DeleteContainer(username string, force bool) error {
-	_, err := a.c.DeleteContainer(username, force)
-	return err
+	resp, err := a.c.DeleteContainer(username, force)
+	if err != nil {
+		return err
+	}
+	return runner.DeleteOutcome(resp.UnconfirmedCreateBackendID, resp.Message)
 }
 
 // buildRunnerDeps wires the production runner.Deps for an MCP

@@ -472,7 +472,8 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				}
 				defer func() { _ = httpClient.Close() }()
 
-				if err := forceDeleteErr(username, failedCreate, httpClient.DeleteContainer(username, true)); err != nil {
+				resp, delErr := httpClient.DeleteContainerWithResponse(username, true)
+				if err := forceDeleteOutcome(username, failedCreate, resp, delErr); err != nil {
 					return err
 				}
 			} else if serverAddr != "" {
@@ -483,7 +484,8 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				}
 				defer func() { _ = grpcClient.Close() }()
 
-				if err := forceDeleteErr(username, failedCreate, grpcClient.DeleteContainer(username, true)); err != nil {
+				resp, delErr := grpcClient.DeleteContainerWithResponse(username, true)
+				if err := forceDeleteOutcome(username, failedCreate, resp, delErr); err != nil {
 					return err
 				}
 			} else {

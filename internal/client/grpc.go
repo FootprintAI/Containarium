@@ -556,13 +556,14 @@ func (c *GRPCClient) StopContainer(username string, force, hold bool) (*pb.StopC
 
 // DeleteContainer deletes a container via gRPC
 func (c *GRPCClient) DeleteContainer(username string, force bool) error {
-	_, err := c.DeleteContainerWithMessage(username, force)
+	_, err := c.DeleteContainerWithResponse(username, force)
 	return err
 }
 
-// DeleteContainerWithMessage is DeleteContainer that also returns the daemon's
-// message, which says what a forced delete left alone (#4794).
-func (c *GRPCClient) DeleteContainerWithMessage(username string, force bool) (string, error) {
+// DeleteContainerWithResponse is DeleteContainer that also returns the daemon's
+// reply, which says whether a forced delete left a newer create in place
+// (#4794).
+func (c *GRPCClient) DeleteContainerWithResponse(username string, force bool) (*pb.DeleteContainerResponse, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -573,10 +574,10 @@ func (c *GRPCClient) DeleteContainerWithMessage(username string, force bool) (st
 
 	resp, err := c.client.DeleteContainer(ctx, req)
 	if err != nil {
-		return "", fmt.Errorf("failed to delete container: %w", err)
+		return nil, fmt.Errorf("failed to delete container: %w", err)
 	}
 
-	return resp.GetMessage(), nil
+	return resp, nil
 }
 
 // SetSecret creates or updates a tenant secret via gRPC. Idempotent —

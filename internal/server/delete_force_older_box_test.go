@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -30,6 +31,9 @@ func wantOnlyTheOlderBoxGone(t *testing.T, s *ContainerServer, onOlder, onNewer 
 		if !strings.Contains(resp.GetMessage(), want) {
 			t.Errorf("message = %q, want it to contain %q", resp.GetMessage(), want)
 		}
+	}
+	if got := resp.GetUnconfirmedCreateBackendId(); got != "other" {
+		t.Errorf("unconfirmed_create_backend_id = %q, want %q", got, "other")
 	}
 	wantDeletes(t, onOlder, onNewer, 1, 0)
 	if got := recordedBackend(s); got != "other" {
@@ -120,5 +124,43 @@ func TestDeleteContainer_ForceReportsAFailedDeleteOfTheOlderBox(t *testing.T) {
 	wantDeletes(t, onOlder, onNewer, 1, 0)
 	if got := recordedBackend(s); got != "other" {
 		t.Errorf("record names %q, want %q", got, "other")
+	}
+}
+
+// The older box is removed only when this daemon has none of its own: a local
+// box that failed to delete is the error, and no peer is sent anything.
+func TestDeleteContainer_ForceReportsAFailedLocalDeleteAndLeavesTheOlderBox(t *testing.T) {
+	var onOlder, onNewer atomic.Int32
+	h := newFailedCreateHost(t, false)
+	h.instances[aliceBox] = true
+	h.deleteErr = errors.New("storage busy")
+	h.s.peerPool, _ = fakePeerWith(t, peerScript{list: aliceListed, onDelete: func() { onOlder.Add(1) }})
+	joinPeer(t, h.s.peerPool, peerScript{id: "other", getStatus: http.StatusServiceUnavailable, onDelete: func() { onNewer.Add(1) }})
+	createAlice(t, h.s, "other")
+
+	resp, err := deleteAliceResp(h.s, true)
+	if err == nil || !strings.Contains(err.Error(), "storage busy") {
+		t.Errorf("forced delete = %q, %v; want the local delete's error", resp.GetMessage(), err)
+	}
+	wantDeletes(t, &onOlder, &onNewer, 0, 0)
+	if !h.hasInstance() {
+		t.Error("the local box is gone")
+	}
+	if got := recordedBackend(h.s); got != "other" {
+		t.Errorf("record names %q, want %q", got, "other")
+	}
+}
+
+// The field is for the forced older-box delete alone.
+func TestDeleteContainer_ADeleteThatLeavesNoCreateSetsNoBackend(t *testing.T) {
+	s, _, _ := countedPeers(t, peerScript{}) // "other" answers 404
+	createAlice(t, s, "other")
+
+	resp, err := deleteAliceResp(s, true)
+	if err != nil {
+		t.Fatalf("forced delete: %v", err)
+	}
+	if got := resp.GetUnconfirmedCreateBackendId(); got != "" {
+		t.Errorf("unconfirmed_create_backend_id = %q, want none", got)
 	}
 }

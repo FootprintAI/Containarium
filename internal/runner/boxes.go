@@ -34,6 +34,17 @@ type DaemonAPI interface {
 // the daemon doesn't report one (then callers fall back to name).
 type DaemonCreator func(ctx context.Context, name, sshKey string) (boxID, username string, err error)
 
+// DeleteOutcome is the DaemonAPI delete result for a daemon's delete reply.
+// A reply naming an unconfirmed create backend removed an older box only, so
+// the runner's box is not known to be gone and the delete is an error
+// (#4794). A daemon that predates the field leaves it empty.
+func DeleteOutcome(unconfirmedCreateBackendID, message string) error {
+	if unconfirmedCreateBackendID == "" {
+		return nil
+	}
+	return fmt.Errorf("the box is not confirmed removed: %s", message)
+}
+
 // NewDaemonBoxManager wraps a (DaemonAPI, DaemonCreator) pair as
 // a BoxManager. The split lets callers reuse their existing
 // create-container plumbing (which has a wide signature with

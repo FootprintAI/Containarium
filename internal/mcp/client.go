@@ -2301,6 +2301,8 @@ type DebugContainerResponse struct {
 type DeleteContainerResponse struct {
 	Message       string `json:"message"`
 	ContainerName string `json:"containerName"`
+	// Set when a forced delete left a newer create in place (#4794).
+	UnconfirmedCreateBackendID string `json:"unconfirmedCreateBackendId,omitempty"`
 }
 
 type ToggleMonitoringResponse struct {

@@ -13,7 +13,7 @@ func TestDeleteBox_ForceShowsWhatTheDaemonSaysOverHTTP(t *testing.T) {
 	const reply = `Container for user alice deleted on backend remote. Only that older box was removed`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"message":"` + reply + `","containerName":"alice-container"}`))
+		_, _ = w.Write([]byte(`{"message":"` + reply + `","containerName":"alice-container","unconfirmedCreateBackendId":"other"}`))
 	}))
 	t.Cleanup(srv.Close)
 	savedAddr, savedHTTP, savedToken := serverAddr, httpMode, authToken
