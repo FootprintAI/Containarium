@@ -458,7 +458,7 @@ func gatewayModelListError(provider, keyOwner string, err error) error {
 		return status.Errorf(codes.Unavailable, "%v", upstream)
 	}
 	// err can name the upstream's address: it goes to the log, not to the caller.
-	log.Printf("model-gateway: listing %s models for %s failed: %v", provider, keyOwner, err)
+	log.Printf("model-gateway: listing %s models for %q failed: %v", provider, keyOwner, err)
 	return status.Errorf(codes.Unavailable, "listing %s models failed: %s", provider, modelgateway.UpstreamFailureText(err))
 }
 
