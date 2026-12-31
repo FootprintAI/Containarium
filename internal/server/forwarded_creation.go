@@ -295,15 +295,15 @@ func (s *ContainerServer) askForwardedCreation(ctx context.Context, username str
 // forwardDeleteTo sends the delete to the peer backendID: one that lists the
 // box, or the one its create was forwarded to, which removes what a failed
 // create left, or clears its ERROR when it left nothing (#4535). That peer may
-// pass it on to a peer of its own. removedNothing says, of an error, that the
+// pass it on to a peer of its own, unless peerReach is ownBackendOnly. removedNothing says, of an error, that the
 // peer refused the delete. Any other failure may have come after the box was
 // removed: no answer, a server error, or a timeout reported by a proxy.
-func (s *ContainerServer) forwardDeleteTo(backendID string, req *pb.DeleteContainerRequest, authToken string) (removedNothing bool, err error) {
+func (s *ContainerServer) forwardDeleteTo(backendID string, req *pb.DeleteContainerRequest, peerReach, authToken string) (removedNothing bool, err error) {
 	peer := s.peerPool.Get(backendID)
 	if peer == nil {
 		return true, status.Errorf(codes.Unavailable, "cannot confirm delete for %q: backend %q, which has its box or was sent its create, is not connected", req.Username, backendID)
 	}
-	code, err := forwardDelete(peer, req, "", authToken)
+	code, err := forwardDelete(peer, req, peerReach, authToken)
 	return code >= 400 && code < 500 && code != http.StatusRequestTimeout, err
 }
 

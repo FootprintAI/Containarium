@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -79,7 +78,8 @@ func TestGetContainer_FinishedCreateBesideABoxOlderByTimeKeepsTheRecord(t *testi
 }
 
 // In every layout, a delete that goes ahead removes the box a read reports, and
-// one that is refused removes nothing.
+// one that is refused removes nothing. With an older create still running here,
+// it also ends that one, and removes the box it has made (#4847).
 func TestDeleteContainer_GoesWhereAReadPoints(t *testing.T) {
 	creates := map[string]peerScript{
 		"failed":     failedCreatePeer(),
@@ -102,46 +102,76 @@ func TestDeleteContainer_GoesWhereAReadPoints(t *testing.T) {
 	for create, createScript := range creates {
 		for onRemote, remoteList := range entries {
 			for onRelay, relayList := range entries {
-				for _, readFirst := range []bool{false, true} {
-					name := fmt.Sprintf("create %s, remote %s, relay %s, read first %v", create, onRemote, onRelay, readFirst)
-					setup := func() (*ContainerServer, map[string]int) {
-						sent := map[string]int{}
-						s, _, _ := besideCreate(t, createScript, peerScript{})
-						add := func(id string, sc peerScript) {
-							sc.id, sc.onDelete = id, func() { sent[id]++ }
-							joinPeer(t, s.peerPool, sc)
+				t.Run(fmt.Sprintf("create %s, remote %s, relay %s", create, onRemote, onRelay), func(t *testing.T) {
+					plain := ""
+					for i, c := range []struct{ readFirst, olderHere, boxHere bool }{
+						{}, {readFirst: true}, {olderHere: true}, {olderHere: true, boxHere: true},
+					} {
+						name := fmt.Sprintf("%+v", c)
+						setup := func() (*failedCreateHost, map[string]int) {
+							sent := map[string]int{}
+							h, _, _ := besideCreateHost(t, createScript, peerScript{})
+							add := func(id string, sc peerScript) {
+								sc.id, sc.onDelete = id, func() { sent[id]++ }
+								joinPeer(t, h.s.peerPool, sc)
+							}
+							add("other", createScript)
+							add("remote", peerScript{list: remoteList})
+							add("relay", peerScript{list: relayList})
+							return h, sent
 						}
-						add("other", createScript)
-						add("remote", peerScript{list: remoteList})
-						add("relay", peerScript{list: relayList})
-						return s, sent
-					}
-					read := func(s *ContainerServer) string {
-						got, _ := s.GetContainer(asyncCreateCtx(context.Background()), &pb.GetContainerRequest{Username: "alice"})
-						return got.GetContainer().GetBackendId()
-					}
-					s, sent := setup()
-					var reported string
-					if readFirst {
-						reported = read(s)
-					} else {
-						other, _ := setup()
-						reported = read(other)
-					}
-					_, err := deleteAliceResp(s, false)
-					switch {
-					case err != nil && len(sent) != 0 && create != "gone" && create != "gone since":
-						t.Errorf("%s: refused (%v), but sent to %v", name, err, sent)
-					case err == nil:
+						if i == 0 {
+							other, _ := setup()
+							plain = readBackend(other.s)
+						}
+						h, sent := setup()
+						reported := plain
+						if c.readFirst {
+							reported = readBackend(h.s)
+						}
+						if c.olderHere {
+							// A read reports it as CREATING until it is cancelled;
+							// the box on the peers is the one read without it.
+							olderCreateRunsHere(h.s)
+							if st, ok := aliceState(h.s); !ok || st != pb.ContainerState_CONTAINER_STATE_CREATING {
+								t.Fatalf("%s: read = %v, %v; want CREATING", name, st, ok)
+							}
+							h.instances[aliceBox] = c.boxHere
+						}
+						_, err := deleteAliceResp(h.s, false)
+						gone := create == "gone" || create == "gone since"
+						switch {
+						case err != nil:
+							if len(sent) != 0 && !gone {
+								t.Errorf("%s: refused (%v), but sent to %v", name, err, sent)
+							}
+							if c.boxHere && !h.hasInstance() {
+								t.Errorf("%s: refused (%v), but the box here is gone", name, err)
+							}
+							continue
+						case c.boxHere && h.hasInstance():
+							t.Errorf("%s: the box here is still there", name)
+						case c.boxHere:
+							// The box here and the newer create's, and no other.
+							if want := map[bool]int{true: 0, false: 1}[gone]; sent["other"] != want || len(sent) != want {
+								t.Errorf("%s: sent to %v, want %d to the create's peer only", name, sent, want)
+							}
+						case c.olderHere && reported == "" && gone:
+							// Nothing is left on a peer: only the older create ends.
+							if len(sent) != 0 {
+								t.Errorf("%s: sent to %v, want none", name, sent)
+							}
+						default:
+							if onRemote == "none" && onRelay == "none" && reported == "" {
+								reported = "other" // nothing is listed: the create's peer answers (#4535)
+							}
+							if len(sent) != 1 || sent[reported] != 1 {
+								t.Errorf("%s: sent to %v, a read reports %q", name, sent, reported)
+							}
+						}
 						allowed++
-						if onRemote == "none" && onRelay == "none" && reported == "" {
-							reported = "other" // nothing is listed: the create's peer answers (#4535)
-						}
-						if len(sent) != 1 || sent[reported] != 1 {
-							t.Errorf("%s: sent to %v, a read reports %q", name, sent, reported)
-						}
 					}
-				}
+				})
 			}
 		}
 	}

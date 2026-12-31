@@ -39,8 +39,15 @@ func backdateCreate(s *ContainerServer, by time.Duration) {
 // "remote" is then scripted by beside. Deletes sent to each are counted.
 func besideCreate(t *testing.T, create, beside peerScript) (s *ContainerServer, onBeside, onCreate *atomic.Int32) {
 	t.Helper()
+	h, onBeside, onCreate := besideCreateHost(t, create, beside)
+	return h.s, onBeside, onCreate
+}
+
+func besideCreateHost(t *testing.T, create, beside peerScript) (h *failedCreateHost, onBeside, onCreate *atomic.Int32) {
+	t.Helper()
 	onBeside, onCreate = new(atomic.Int32), new(atomic.Int32)
-	s = newFailedCreateHost(t, false).s
+	h = newFailedCreateHost(t, false)
+	s := h.s
 	s.peerPool, _ = fakePeerWith(t, peerScript{})
 	create.id, create.onDelete = "other", func() { onCreate.Add(1) }
 	joinPeer(t, s.peerPool, create)
@@ -48,7 +55,7 @@ func besideCreate(t *testing.T, create, beside peerScript) (s *ContainerServer, 
 	backdateCreate(s, time.Hour)
 	beside.id, beside.onDelete = "remote", func() { onBeside.Add(1) }
 	joinPeer(t, s.peerPool, beside)
-	return s, onBeside, onCreate
+	return h, onBeside, onCreate
 }
 
 func failedCreatePeer() peerScript {

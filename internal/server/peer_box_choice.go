@@ -107,7 +107,9 @@ type peerDelete struct {
 	// unansweredCreate is set when a forced delete removes an older box without
 	// an answer from the newer create's peer (#4794).
 	unansweredCreate string
-	unchecked        []UnreachablePeer
+	// peerReach is the backend_id the peer gets: "" or ownBackendOnly.
+	peerReach string
+	unchecked []UnreachablePeer
 }
 
 // choosePeerDelete says which peer a delete of req.Username goes to, or refuses
@@ -167,6 +169,62 @@ func (s *ContainerServer) choosePeerDelete(ctx context.Context, req *pb.DeleteCo
 	return d, nil
 }
 
+// newerPeerDelete is what a delete does on the peers while an older create still
+// runs on this daemon and a newer one was accepted on a peer (#4847).
+type newerPeerDelete struct {
+	// backendID is the newer create's peer when that has its box: with a box of
+	// the older create here, it goes there after that box is deleted. err says
+	// why it cannot. It is refused at once when this daemon was seen to have a
+	// box, so it is left here only for one made meanwhile.
+	backendID string
+	err       error
+	unchecked []UnreachablePeer
+	// withoutBoxHere is where the delete goes when this daemon has no box: as
+	// for any other delete, or to the newer create's peer when none is listed.
+	withoutBoxHere peerDelete
+	withoutBoxErr  error
+}
+
+// chooseNewerPeerDelete settles, before anything is deleted, what a delete does
+// on the peers when newerPeer was sent a create newer than the one still running
+// here. cancelledCreate says that this delete cancelled that one. An error refuses
+// the delete.
+func (s *ContainerServer) chooseNewerPeerDelete(ctx context.Context, req *pb.DeleteContainerRequest, rec *forwardedCreation, atLoad []string, newerPeer string, cancelledCreate bool) (newerPeerDelete, error) {
+	d, err := s.choosePeerDelete(ctx, req, rec, atLoad)
+	if err != nil {
+		return newerPeerDelete{}, err
+	}
+	n := newerPeerDelete{unchecked: d.unchecked, withoutBoxHere: d}
+	c, gone := s.askForwardedCreation(ctx, req.Username, &forwardedCreation{backendID: newerPeer})
+	switch {
+	case gone:
+		// Nothing of the newer create is left to delete; its peer would answer
+		// a delete with an error, so cancelling the older one is the delete.
+		if cancelledCreate && d.createOnly && d.backendID == newerPeer {
+			s.forgetForwardedCreation(req.Username, rec)
+			n.withoutBoxHere = peerDelete{unchecked: d.unchecked}
+		}
+		return n, nil
+	case c == nil:
+		n.err = status.Errorf(codes.Unavailable, "cannot confirm delete for %q: backend %q, which a newer create was sent to, gave no usable answer: try again, or %s", req.Username, newerPeer, nameBackendHint)
+	case d.backendID != "" && d.backendID != newerPeer:
+		n.err = moreThanOneBox(req.Username, []string{newerPeer, d.backendID})
+	default:
+		n.backendID = newerPeer
+	}
+	if d.backendID == "" {
+		// A newer create that has settled leaves no record, so its peer is
+		// asked by name when no list names its box.
+		n.withoutBoxHere, n.withoutBoxErr = peerDelete{backendID: n.backendID, peerReach: ownBackendOnly, unchecked: d.unchecked}, n.err
+	}
+	if n.err != nil {
+		if info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: req.Username}); info != nil || (err != nil && !incus.IsNotFound(err)) {
+			return newerPeerDelete{}, n.err
+		}
+	}
+	return n, nil
+}
+
 // moreThanOneBox refuses a delete that several backends' boxes could be meant by.
 func moreThanOneBox(username string, backends []string) error {
 	return status.Errorf(codes.FailedPrecondition, "more than one backend lists a box of user %q (%s); they may be the same box or different ones, and it is not known which is meant; nothing was deleted: %s",
@@ -183,16 +241,21 @@ func (d peerDelete) message(username string) string {
 	if d.unansweredCreate != "" {
 		msg += fmt.Sprintf(". Only that older box was removed: backend %q, which a newer create was sent to, gave no usable answer, so that create is not cancelled and may still have or build a box; check again once it answers", d.unansweredCreate)
 	}
+	return msg + d.uncheckedNote()
+}
+
+// uncheckedNote names the backends that could not be checked for another box.
+func (d peerDelete) uncheckedNote() string {
 	var unchecked []string
 	for _, u := range d.unchecked {
 		if u.BackendID != d.backendID && u.BackendID != d.unansweredCreate {
 			unchecked = append(unchecked, u.BackendID)
 		}
 	}
-	if len(unchecked) > 0 {
-		msg += fmt.Sprintf(". Not checked for another box of the user, as it could not be reached: %s", quotedList(unchecked))
+	if len(unchecked) == 0 {
+		return ""
 	}
-	return msg
+	return fmt.Sprintf(". Not checked for another box of the user, as it could not be reached: %s", quotedList(unchecked))
 }
 
 func quotedList(ids []string) string {
