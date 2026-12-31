@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ func TestDeleteContainer_NamedPeerLeavesThisDaemonsBoxAndCreate(t *testing.T) {
 	})
 	t.Run("create in flight", func(t *testing.T) {
 		stubJumpAccounts(t)
-		held := newHeldCreate(t, nil)
+		held := newHeldCreate(t, errors.New(pullFailure))
 		a := &boxPeer{has: true}
 		held.s.peerPool = NewPeerPool("local", "", nil, "")
 		joinBoxPeer(t, held.s.peerPool, "a", a)
@@ -77,9 +78,9 @@ func TestDeleteContainer_NamedPeerLeavesThisDaemonsBoxAndCreate(t *testing.T) {
 			t.Errorf("state = %v (found %v), want the create still CREATING", st, ok)
 		}
 		close(held.release)
-		if !eventually(held.hasInstance) {
-			t.Error("the create's box was not made")
-		}
+		// A cancelled create leaves no failure to read.
+		waitPendingDone(t, held.s, "alice")
+		wantFailedCreate(t, held.s, "once the create has ended")
 	})
 }
 
