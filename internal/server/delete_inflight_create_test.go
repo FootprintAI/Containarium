@@ -15,20 +15,26 @@ import (
 // so a delete cancels that create. A box of the same user that a peer lists
 // is not the one meant.
 
-// heldCreate holds its create until the test releases it, so a delete can
-// land before the instance exists.
+// heldCreate holds its first create until the test releases it, so a delete
+// can land before the instance exists. Later creates succeed at once.
 type heldCreate struct {
 	*failedCreateHost
 	release chan struct{}
-	fail    error // what the released create returns; its instance stays
+	entered chan struct{} // closed once the first create is held
+	fail    error         // what the released create returns; its instance stays
+	calls   atomic.Int32
 }
 
 func (h *heldCreate) Create(_ context.Context, spec box.BoxSpec) (*box.BoxStatus, error) {
-	<-h.release
+	held := h.calls.Add(1) == 1
+	if held {
+		close(h.entered)
+		<-h.release
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.instances[aliceBox] = true
-	if h.fail != nil {
+	if held && h.fail != nil {
 		return nil, h.fail
 	}
 	return &box.BoxStatus{Ref: box.BoxRef{Tenant: spec.Ref.Tenant, Name: aliceBox}, State: pb.ContainerState_CONTAINER_STATE_RUNNING}, nil
@@ -36,25 +42,49 @@ func (h *heldCreate) Create(_ context.Context, spec box.BoxSpec) (*box.BoxStatus
 
 func newHeldCreate(t *testing.T, fail error) *heldCreate {
 	t.Helper()
-	h := &heldCreate{failedCreateHost: newFailedCreateHost(t, false), release: make(chan struct{}), fail: fail}
+	h := &heldCreate{failedCreateHost: newFailedCreateHost(t, false), release: make(chan struct{}), entered: make(chan struct{}), fail: fail}
 	h.s.boxBackend = h
 	return h
 }
 
-// waitReaped waits for the released create to end and take its instance with it.
-func waitReaped(t *testing.T, h *heldCreate) {
+// start sends the async create and returns once it is held.
+func (h *heldCreate) start(t *testing.T) {
+	t.Helper()
+	createAlice(t, h.s, "")
+	select {
+	case <-h.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the create never reached the backend")
+	}
+}
+
+// waitCreateEnded waits for the released, cancelled create to drop its entry.
+func waitCreateEnded(t *testing.T, s *ContainerServer) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		h.s.pendingMu.RLock()
-		_, pending := h.s.pendingCreations["alice"]
-		h.s.pendingMu.RUnlock()
-		if !pending && !h.hasInstance() {
+		s.pendingMu.RLock()
+		_, pending := s.pendingCreations["alice"]
+		s.pendingMu.RUnlock()
+		if !pending {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("the cancelled create left its instance behind (instance present: %v)", h.hasInstance())
+	t.Fatal("the cancelled create never ended")
+}
+
+// eventually waits for cond, which the create goroutine makes true after it
+// has dropped its entry.
+func eventually(cond func() bool) bool {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
 }
 
 func TestDeleteContainer_InFlightCreateIsCancelledAndPeersBoxStays(t *testing.T) {
@@ -74,7 +104,7 @@ func TestDeleteContainer_InFlightCreateIsCancelledAndPeersBoxStays(t *testing.T)
 				if peerListsBox {
 					h.s.peerPool, _ = fakePeerWith(t, peerScript{list: aliceListed, onDelete: func() { onPeer.Add(1) }})
 				}
-				createAlice(t, h.s, "")
+				h.start(t)
 				if st, ok := aliceState(h.s); !ok || st != pb.ContainerState_CONTAINER_STATE_CREATING {
 					t.Fatalf("before the delete: state = %v (found %v), want CREATING", st, ok)
 				}
@@ -85,13 +115,45 @@ func TestDeleteContainer_InFlightCreateIsCancelledAndPeersBoxStays(t *testing.T)
 				if deleteErr != nil {
 					t.Fatalf("delete of an in-flight create: %v", deleteErr)
 				}
+				waitCreateEnded(t, h.s)
+				if fail == nil {
+					if !eventually(func() bool { return !h.hasInstance() }) {
+						t.Error("the cancelled create's box is still there")
+					}
+				} else {
+					// The failed create cannot tell whose box holds the name, so
+					// what it left stays until it is deleted.
+					deleteAliceOK(t, h.s)
+					if h.hasInstance() {
+						t.Error("what the failed create left could not be deleted")
+					}
+				}
 				if n := onPeer.Load(); n != 0 {
 					t.Errorf("the peer was sent %d deletes, want none", n)
 				}
-				waitReaped(t, h)
 			})
 		}
 	}
+}
+
+// Judgment B1 on PR #4830: a box created after the delete is not the
+// cancelled create's to remove, whenever that create then fails.
+func TestDeleteContainer_CancelledCreateThatFailsKeepsAReplacementBox(t *testing.T) {
+	jumpAccounts := stubJumpAccounts(t)
+	h := newHeldCreate(t, errors.New("Instance already exists"))
+	h.start(t)
+	deleteAliceOK(t, h.s)
+	if _, err := h.s.CreateContainer(asyncCreateCtx(context.Background()), &pb.CreateContainerRequest{Username: "alice"}); err != nil {
+		t.Fatalf("replacement create: %v", err)
+	}
+	close(h.release)
+	waitCreateEnded(t, h.s)
+	// The cleanup, if any, runs right after the entry is dropped.
+	time.Sleep(200 * time.Millisecond)
+	if !h.hasInstance() {
+		t.Fatal("the cancelled create removed the replacement box")
+	}
+	<-jumpAccounts // the publish step's goroutine is done with the stub
 }
 
 // When this daemon cannot tell whether there is an instance, the delete
@@ -101,7 +163,7 @@ func TestDeleteContainer_InFlightCreateErrorDoesNotReachAPeersBox(t *testing.T) 
 	h := newHeldCreate(t, errors.New(pullFailure))
 	var onPeer atomic.Int32
 	h.s.peerPool, _ = fakePeerWith(t, peerScript{list: aliceListed, onDelete: func() { onPeer.Add(1) }})
-	createAlice(t, h.s, "")
+	h.start(t)
 	t.Cleanup(func() {
 		close(h.release)
 		waitPendingDone(t, h.s, "alice")
