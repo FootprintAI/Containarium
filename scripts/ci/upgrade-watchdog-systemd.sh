@@ -12,8 +12,8 @@
 #     the new one: a bad release is still rolled back, a good one is kept
 #   - an upgrade started while an earlier watchdog still runs is judged on its own
 #   - auto-update does not install a rolled-back release again (#4767)
-#   - all of that holds for a daemon on another HTTP port, also when the release
-#     it upgrades from passes port 8080 (#4768)
+#   - on another HTTP port a bad release is rolled back and a good one kept, a
+#     bad one also when the release upgraded from passes port 8080 (#4768)
 #   - a good release is not rolled back because the restart moved it to another
 #     port
 #
