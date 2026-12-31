@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/gateway"
+	"github.com/footprintai/containarium/pkg/version"
 )
 
 // A daemon answers /health with 200 long before its startup is over, and also
@@ -210,7 +211,7 @@ func TestWatchdogReadsTheStartupListener(t *testing.T) {
 	t.Cleanup(func() { _ = sl.Close() })
 	url := "http://" + sl.Addr().String() + "/health"
 	client := &http.Client{Timeout: 3 * time.Second}
-	want := watchdogHealth{ok: true, starting: true, reason: "waiting for postgres"}
+	want := watchdogHealth{ok: true, starting: true, reason: "waiting for postgres", version: version.GetVersion()}
 	if got := getWatchdogHealth(client, url); got != want {
 		t.Errorf("got %+v, want %+v", got, want)
 	}

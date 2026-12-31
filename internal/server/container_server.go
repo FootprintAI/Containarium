@@ -597,6 +597,9 @@ type ContainerServer struct {
 	// github_tag path return Unavailable, same as an unconfigured autoUpdater
 	// does for the sentinel path.
 	binaryPath string
+	// healthURL is where this daemon serves /health, for the watchdog of a
+	// GitHub-direct upgrade. "" if it does not, or not wired (#4768).
+	healthURL string
 
 	// storagePools returns the pool capacity monitor's last snapshot (#2823).
 	// Nil until SetStoragePoolSource; GetSystemInfo then reports no pools.
@@ -3966,7 +3969,7 @@ func (s *ContainerServer) TriggerUpgrade(ctx context.Context, req *pb.TriggerUpg
 		var changed bool
 		var err error
 		if usingGitHub {
-			changed, err = runGitHubUpgrade(upgradeCtx, s.binaryPath, githubTag, req.Force, req.AllowDowngrade)
+			changed, err = runGitHubUpgrade(upgradeCtx, s.binaryPath, s.healthURL, githubTag, req.Force, req.AllowDowngrade)
 		} else {
 			changed, err = s.autoUpdater.TriggerNow(upgradeCtx, req.Force)
 		}
@@ -5526,6 +5529,11 @@ func (s *ContainerServer) SetAutoUpdater(u *AutoUpdater) {
 // sentinel dependency. Empty leaves that path returning Unavailable.
 func (s *ContainerServer) SetBinaryPath(path string) {
 	s.binaryPath = path
+}
+
+// SetHealthURL wires the URL at which this daemon serves its own /health.
+func (s *ContainerServer) SetHealthURL(url string) {
+	s.healthURL = url
 }
 
 // SetAuditStore wires the audit store so admin-initiated operations like

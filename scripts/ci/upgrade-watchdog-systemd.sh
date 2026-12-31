@@ -12,8 +12,10 @@
 #     the new one: a bad release is still rolled back, a good one is kept
 #   - an upgrade started while an earlier watchdog still runs is judged on its own
 #   - auto-update does not install a rolled-back release again (#4767)
-#   - a daemon on another HTTP port is not rolled back by mistake, and its
-#     journal does not call the upgrade watched
+#   - all of that holds for a daemon on another HTTP port, also when the release
+#     it upgrades from passes port 8080 (#4768)
+#   - a good release is not rolled back because the restart moved it to another
+#     port or switched REST off
 #
 # Usage: DISPOSABLE_HOST=1 upgrade-watchdog-systemd.sh <binary-under-test> <bad-dir> [released-binary]
 # bad-dir holds the bad releases `hangs`, `crashes` and `early`, built from
@@ -64,6 +66,7 @@ running() {
   [ "$pid" != 0 ] && cmp -s "/proc/$pid/exe" "$1"
 }
 watchdog_cgroups() { for p in $(pgrep -f 'containariumd upgrade-watchdog' || true); do cat "/proc/$p/cgroup" 2>/dev/null || true; done; }
+not_watched() { ! pgrep -f 'containariumd upgrade-watchdog' >/dev/null; }
 in_own_unit() { grep -q 'containarium-upgrade-watchdog' <<<"$(watchdog_cgroups)"; }
 
 daemon_log() { journalctl -u containarium --no-pager -o cat | grep -v '^  ' | tail -40; }
@@ -171,7 +174,6 @@ show() {
   echo "  --- upgrade-watchdog.log"; sed 's/^/  | /' "$LOG" 2>/dev/null || true
   echo "  --- daemon"; journalctl -u containarium --since "-3min" --no-pager -o cat 2>/dev/null | grep -i watchdog | tail -5 | sed 's/^/  | /' || true
 }
-journal_says() { grep -qF -- "$1" <<<"$(journalctl -u containarium --since "-1min" --no-pager -o cat)"; }
 private() { [ "$(stat -c %a "$1")" = 600 ]; }
 private_log() { private "$LOG"; }
 no_file() { [ ! -e "$1" ]; }
@@ -336,16 +338,31 @@ case_auto_update() {
   show
   journalctl -u containarium --since "-6min" --no-pager -o cat | grep -E 'auto-update|\[upgrade\]' | tail -20 | sed 's/^/  | /' || true
 }
-case_other_port() {
-  say "daemon on another HTTP port"
-  PORT=8090; start_from "$W/good"; upgrade_to "$W/good2"
-  check "log says it cannot judge the upgrade" until_ok 30 logged "cannot judge this upgrade"
-  check "journal says there is no rollback" until_ok 10 journal_says "rollback on failure will not be available"
-  sleep 110
+# The unit gets another port after the daemon started, so the
+# old daemon passes PORT and the new one serves the other.
+case_port_moves() {
+  say "the unit moves the daemon to another HTTP port with the restart"
+  PORT=8080; start_from "$W/good"
+  PORT=8090; dropin
+  PORT=8080; upgrade_to "$W/good2"
+  PORT=8090
+  check "log says the upgrade succeeded" until_ok 60 logged "upgrade succeeded"
+  check "log names the port" logged "serves /health on port 8090"
   check "the healthy upgrade stays installed" same "$BIN" "$W/good2"
-  check "daemon answers /health" healthy
+  check "daemon answers /health there" healthy
   show
   PORT=8080
+}
+case_no_rest() {
+  say "the unit switches REST off with the restart"
+  start_from "$W/good"
+  PORT="8080 --rest=false"; dropin
+  PORT=8080; upgrade_to "$W/good2"
+  check "log says it cannot judge the upgrade" until_ok 60 logged "cannot judge this upgrade"
+  check "the watch has ended" until_ok 15 not_watched
+  check "the healthy upgrade stays installed" same "$BIN" "$W/good2"
+  check "service runs the new binary" running "$W/good2"
+  show
 }
 
 if [ -n "$RELEASED" ]; then
@@ -353,6 +370,10 @@ if [ -n "$RELEASED" ]; then
   case_healthy "released daemon ($("$RELEASED" version 2>/dev/null | head -1))" "$W/released" "$W/good"
   case_hangs "released daemon" "$W/released"
   case_slow_stop_hangs "released daemon" "$W/released"
+  # It passes port 8080 whatever it serves (#4768).
+  PORT=8090
+  case_hangs "released daemon on another HTTP port" "$W/released"
+  PORT=8080
 fi
 if [ -z "${ONLY_RELEASED:-}" ]; then
   case_healthy "daemon under test" "$W/good" "$W/good2"
@@ -364,7 +385,12 @@ if [ -z "${ONLY_RELEASED:-}" ]; then
   case_slow_start
   case_two_upgrades
   case_auto_update
-  case_other_port
+  PORT=8090
+  case_healthy "another HTTP port" "$W/good" "$W/good2"
+  case_hangs "another HTTP port" "$W/good"
+  PORT=8080
+  case_port_moves
+  case_no_rest
 fi
 
 echo

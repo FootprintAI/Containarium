@@ -44,11 +44,13 @@ var watchdogHandOverWait = 5 * time.Second
 // It returns true when the unit runs, and false when the caller must watch in
 // place. ErrUpgradeNotWatched means that nobody should.
 func HandOverUpgradeWatchdog(binaryPath, healthURL string) (bool, error) {
-	// The daemon being replaced still runs. If /health does not answer now,
-	// it will not answer for a good release either (another --http-port,
-	// --rest=false), and rolling back on that would undo a working upgrade.
-	if err := watchdogBaseline(healthURL); err != nil {
-		log.Printf("[upgrade-watchdog] WARNING: %s did not answer before the restart (%v) — cannot judge this upgrade, so it is not watched and there is no automatic rollback; the previous binary stays at %s.old", healthURL, err, binaryPath)
+	// The daemon being replaced still runs. If its /health does not answer
+	// now, it will not answer for a good release either (--rest=false), and
+	// rolling back on that would undo a working upgrade.
+	passed := healthURL
+	healthURL, err := runningHealthURL(binaryPath, passed)
+	if err != nil {
+		log.Printf("[upgrade-watchdog] WARNING: %s did not answer before the restart (%v) — cannot judge this upgrade, so it is not watched and there is no automatic rollback; the previous binary stays at %s.old", passed, err, binaryPath)
 		return false, ErrUpgradeNotWatched
 	}
 
