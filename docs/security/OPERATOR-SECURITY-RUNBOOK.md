@@ -1251,6 +1251,31 @@ What to know:
 - Under the preset a reverse-tunnel relay is simply not on the list, so it is
   blocked in enforce mode and shows up in `plan` while soaking.
 
+### Limiting what boxes reach on the host itself
+
+On a dedicated host whose boxes should reach the model gateway and nothing else
+there, add a host-side limit next to the allow-list-only preset:
+
+```bash
+# 8080: the port in the gateway URL the boxes use (the daemon's HTTP port)
+sudo containarium hostharden limit-bridge --gateway-port 8080 --persist incusbr0
+```
+
+From the bridge, only DHCP, that port and replies to connections the host opened
+are accepted, on every address the host has. All IPv6 arriving on the bridge is
+dropped. `--persist` adds a boot unit; `--remove` takes out the rules and the unit.
+
+- Boxes no longer resolve names through the host. Install what a box needs first,
+  and give it the gateway by address, not by name.
+- It covers everything on the bridge, including the daemon's own service
+  containers. Do not use it on a host that serves public routes or other tenants.
+- The allowed port serves the daemon's whole HTTP API, not only the gateway;
+  authentication on that API still decides what a box can do with it.
+- It does not limit IPv4 traffic to other hosts. Keep the network policy, and check
+  with `containarium network-policy status` that it is enforcing.
+- Run it again after another tool changes the firewall: it moves its rules back
+  to the top.
+
 ### Cloud metadata is denied by default
 
 The metadata service (`169.254.169.254`) hands out instance credentials and is
