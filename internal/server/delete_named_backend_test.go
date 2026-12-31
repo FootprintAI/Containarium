@@ -138,9 +138,10 @@ func TestDeleteContainer_TheOtherBoxCanBeDeletedAgain(t *testing.T) {
 		createAlice(t, h.s, "b")
 		deleteAliceOK(t, h.s)
 		h.s.forwardedMu.Lock()
-		d := h.s.sentDeletes["alice"]
-		d.at = d.at.Add(-deleteRepeatWindow - time.Second)
-		h.s.sentDeletes["alice"] = d
+		for i := range h.s.sentDeletes["alice"] {
+			d := &h.s.sentDeletes["alice"][i]
+			d.at = d.at.Add(-deleteRepeatWindow - time.Second)
+		}
 		h.s.forwardedMu.Unlock()
 		deleteAliceOK(t, h.s)
 		wantSent(t, a, b, 1, 1)

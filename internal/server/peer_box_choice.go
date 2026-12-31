@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -32,7 +33,7 @@ type peerBoxChoice struct {
 	pastCreate bool
 	// candidates are the backends box was picked from. With more than one,
 	// nothing says that box is the one meant.
-	candidates []string
+	candidates []incus.ContainerInfo
 	// createUnreachable names the peer of the create on record when it cannot be
 	// reached and box is not known to be older: it may hold the box meant.
 	createUnreachable string
@@ -53,9 +54,7 @@ func (s *ContainerServer) choosePeerBox(authToken, username string, rec *forward
 	}
 	pick := func(from []incus.ContainerInfo) {
 		ch.box = &from[0]
-		for i := range from {
-			ch.candidates = append(ch.candidates, from[i].BackendID)
-		}
+		ch.candidates = from
 	}
 	if rec == nil {
 		pick(boxes)
@@ -93,8 +92,10 @@ func (s *ContainerServer) choosePeerBox(authToken, username string, rec *forward
 }
 
 // userBoxes returns username's boxes among those peers list, one per backend and
-// ordered by backend. A box that a peer lists for one of its own peers is left
-// out when this daemon has that box from its own backend.
+// ordered by backend; a peer's own box comes before one it lists for a peer of
+// its own. The entries of two peers can be one box: a box behind both, or one
+// peer's box that the other lists too. Backend ids are each daemon's own names,
+// so nothing listed proves it, and they are kept apart.
 func userBoxes(containers []incus.ContainerInfo, username string) []incus.ContainerInfo {
 	var boxes []incus.ContainerInfo
 	for _, c := range containers {
@@ -102,14 +103,9 @@ func userBoxes(containers []incus.ContainerInfo, username string) []incus.Contai
 			boxes = append(boxes, c)
 		}
 	}
-	direct := map[string]bool{}
-	for _, c := range boxes {
-		direct[c.BackendID] = true
-	}
-	boxes = slices.DeleteFunc(boxes, func(c incus.ContainerInfo) bool {
-		return c.ListedBackendID != c.BackendID && direct[c.ListedBackendID]
+	slices.SortFunc(boxes, func(a, b incus.ContainerInfo) int {
+		return cmp.Or(strings.Compare(a.BackendID, b.BackendID), strings.Compare(a.BehindBackendID, b.BehindBackendID))
 	})
-	slices.SortStableFunc(boxes, func(a, b incus.ContainerInfo) int { return strings.Compare(a.BackendID, b.BackendID) })
 	return slices.CompactFunc(boxes, func(a, b incus.ContainerInfo) bool { return a.BackendID == b.BackendID })
 }
 
@@ -131,15 +127,14 @@ type peerDelete struct {
 }
 
 // choosePeerDelete says which peer a delete of req.Username goes to, or refuses
-// it with an error. noInstance says this daemon has no box of the user;
-// otherwise localErr is why its lookup or delete failed.
-func (s *ContainerServer) choosePeerDelete(ctx context.Context, req *pb.DeleteContainerRequest, rec *forwardedCreation, atLoad []string, noInstance bool, localErr error) (peerDelete, error) {
+// it with an error. This daemon has no box of the user itself.
+func (s *ContainerServer) choosePeerDelete(ctx context.Context, req *pb.DeleteContainerRequest, rec *forwardedCreation, atLoad []string) (peerDelete, error) {
 	ch := s.choosePeerBox(extractAuthToken(ctx), req.Username, rec, atLoad)
 	d := peerDelete{unchecked: ch.unchecked}
 	switch {
 	case ch.box != nil:
 		d.backendID = ch.box.BackendID
-	case noInstance && rec != nil:
+	case rec != nil:
 		// No peer lists it. A create this daemon forwarded may have failed on
 		// the peer it went to, which alone knows, so that peer answers (#4535).
 		d.backendID, d.createOnly = rec.backendID, true
@@ -158,9 +153,6 @@ func (s *ContainerServer) choosePeerDelete(ctx context.Context, req *pb.DeleteCo
 			s.forgetForwardedCreation(req.Username, rec)
 		case !req.Force:
 			return d, fmt.Errorf("cannot confirm delete for %q: backend %q, which its create was sent to, gave no usable answer; the box on %q was not deleted (a delete with force removes that older box only)", req.Username, rec.backendID, ch.box.BackendID)
-		case !noInstance:
-			// This daemon could not say that it has no box of its own.
-			return d, fmt.Errorf("failed to delete container: %w", localErr)
 		default:
 			// Force removes the older box and nothing else: the create's
 			// record stays, as it may still have a box.
@@ -168,16 +160,12 @@ func (s *ContainerServer) choosePeerDelete(ctx context.Context, req *pb.DeleteCo
 		}
 	}
 	if len(ch.candidates) > 1 {
-		return d, status.Errorf(codes.FailedPrecondition, "user %q has a box on more than one backend (%s) and it is not known which is meant; nothing was deleted: %s",
-			req.Username, quotedList(ch.candidates), nameBackendHint)
+		return d, status.Errorf(codes.FailedPrecondition, "more than one backend lists a box of user %q (%s); they may be the same box or different ones, and it is not known which is meant; nothing was deleted: %s",
+			req.Username, listedBy(ch.candidates), nameBackendHint)
 	}
 	if ch.createUnreachable != "" {
 		return d, status.Errorf(codes.Unavailable, "cannot confirm delete for %q: backend %q, which its last create was sent to, cannot be reached; the box on %q was not deleted: try again, or %s",
 			req.Username, ch.createUnreachable, d.backendID, nameBackendHint)
-	}
-	if last, ok := s.deletedElsewhere(req.Username, d.backendID); ok {
-		return d, status.Errorf(codes.FailedPrecondition, "a delete for user %q was already sent to backend %q; the box on %q is another one and was not deleted: %s",
-			req.Username, last, d.backendID, nameBackendHint)
 	}
 	return d, nil
 }
@@ -204,6 +192,19 @@ func (d peerDelete) message(username string) string {
 	return msg
 }
 
+// listedBy names the peers that listed boxes, and says which of them cannot
+// delete it as their own.
+func listedBy(boxes []incus.ContainerInfo) string {
+	parts := make([]string, len(boxes))
+	for i, b := range boxes {
+		parts[i] = fmt.Sprintf("%q", b.BackendID)
+		if b.BehindBackendID != "" {
+			parts[i] += fmt.Sprintf(", for its own peer %q", b.BehindBackendID)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
 func quotedList(ids []string) string {
 	quoted := make([]string, len(ids))
 	for i, id := range ids {
@@ -212,8 +213,16 @@ func quotedList(ids []string) string {
 	return strings.Join(quoted, ", ")
 }
 
+// ownBackendOnly as backend_id means the daemon that gets the request, whatever
+// it calls itself: a peer can have another name for itself than this daemon has
+// for it. No backend has this id.
+const ownBackendOnly = "@self"
+
 // deleteOnNamedPeer deletes username's box on the peer the caller named, and
 // nothing else: a create in flight here and boxes elsewhere are left alone.
+//
+// The peer is asked first what it has. One that predates backend_id would
+// otherwise pass the delete on to a peer of its own when it has no box itself.
 func (s *ContainerServer) deleteOnNamedPeer(ctx context.Context, req *pb.DeleteContainerRequest) error {
 	var peer *PeerClient
 	if s.peerPool != nil {
@@ -222,55 +231,92 @@ func (s *ContainerServer) deleteOnNamedPeer(ctx context.Context, req *pb.DeleteC
 	if peer == nil {
 		return status.Errorf(codes.FailedPrecondition, "cannot delete the box of user %q: backend %q is not connected to this daemon", req.Username, req.BackendId)
 	}
-	return forwardDelete(peer, req, extractAuthToken(ctx))
+	c, gone := readPeerBox(ctx, peer, req.Username)
+	switch {
+	case gone:
+		return status.Errorf(codes.NotFound, "backend %q has no box of user %q; nothing was deleted", req.BackendId, req.Username)
+	case c == nil:
+		return status.Errorf(codes.Unavailable, "cannot delete the box of user %q: backend %q did not say whether it has one; nothing was deleted, try again", req.Username, req.BackendId)
+	case !ownedByListingPeer(c.GetBackendId(), c.GetCreatedAt()):
+		return status.Errorf(codes.FailedPrecondition, "backend %q has no box of user %q itself, only one on its own peer %q; nothing was deleted: send the delete to a daemon that is connected to that backend", req.BackendId, req.Username, c.GetBackendId())
+	}
+	_, err := forwardDelete(peer, req, ownBackendOnly, extractAuthToken(ctx))
+	return err
 }
 
 // deleteRepeatWindow is how long a delete that names no backend is taken for a
-// repeat of the last one. A caller that lost the reply sends the same request
+// repeat of an earlier one. A caller that lost the reply sends the same request
 // again; the box of the user it would find then is another one.
 const deleteRepeatWindow = 10 * time.Minute
 
-// sentDelete is the last delete of a user that named no backend: where it was
-// sent ("" for this daemon), its number and when.
+// sentDelete is a delete of a user that named no backend and that removed a box
+// or may still do so: where it was sent ("" for this daemon), its number, and
+// when it was sent or, once it has ended, when that was.
 type sentDelete struct {
 	backendID string
 	seq       uint64
 	at        time.Time
+	ended     bool
 }
 
-// noteSentDelete remembers the delete numbered seq, whether it succeeded or
-// ended without a clear answer, until a newer create is accepted. A create
-// accepted while it ran is newer already.
-func (s *ContainerServer) noteSentDelete(username string, seq uint64, backendID string) {
+// reserveDelete records, before it is sent, that the delete numbered seq goes to
+// backendID. It is refused while another one went to a different backend
+// recently: check and record are one step, so two deletes running at once
+// cannot go to two boxes. A create accepted since starts afresh, also one
+// accepted while this delete ran. settleDelete ends the reservation.
+func (s *ContainerServer) reserveDelete(username string, seq uint64, backendID string) error {
 	s.forwardedMu.Lock()
 	defer s.forwardedMu.Unlock()
-	if cur := s.forwardedCreations[username]; cur != nil && cur.seq > seq {
-		return
-	}
-	now := time.Now()
-	for u, d := range s.sentDeletes {
-		if now.Sub(d.at) > deleteRepeatWindow {
+	for u, ds := range s.sentDeletes {
+		ds = slices.DeleteFunc(ds, func(d sentDelete) bool { return time.Since(d.at) > deleteRepeatWindow })
+		if len(ds) == 0 {
 			delete(s.sentDeletes, u)
+			continue
+		}
+		s.sentDeletes[u] = ds
+	}
+	// This daemon's own box comes first and is what a read reports, so a
+	// delete of it is not checked: it finds one only if a repeat would too.
+	if backendID != "" {
+		for _, d := range s.sentDeletes[username] {
+			if d.backendID == backendID {
+				continue
+			}
+			last := cmp.Or(d.backendID, s.localBackendID())
+			if !d.ended {
+				return status.Errorf(codes.Unavailable, "a delete for user %q was already sent to backend %q and has not ended; the box on %q may be another one and was not deleted: try again once it has, or %s",
+					username, last, backendID, nameBackendHint)
+			}
+			return status.Errorf(codes.FailedPrecondition, "a delete for user %q was already sent to backend %q; the box on %q is another one and was not deleted: %s",
+				username, last, backendID, nameBackendHint)
 		}
 	}
-	if s.sentDeletes == nil {
-		s.sentDeletes = map[string]sentDelete{}
+	if cur := s.forwardedCreations[username]; cur != nil && cur.seq > seq {
+		return nil
 	}
-	s.sentDeletes[username] = sentDelete{backendID: backendID, seq: seq, at: now}
+	if s.sentDeletes == nil {
+		s.sentDeletes = map[string][]sentDelete{}
+	}
+	s.sentDeletes[username] = append(s.sentDeletes[username], sentDelete{backendID: backendID, seq: seq, at: time.Now()})
+	return nil
 }
 
-// deletedElsewhere reports whether the last delete of username went to another
-// backend than backendID, recently and with no create accepted since, and names
-// that backend.
-func (s *ContainerServer) deletedElsewhere(username, backendID string) (string, bool) {
+// settleDelete ends the reservation of the delete numbered seq. It is dropped
+// when that delete certainly removed nothing. Otherwise, so also when its
+// outcome is unknown, it is kept for deleteRepeatWindow from now or until a
+// newer create is accepted.
+func (s *ContainerServer) settleDelete(username string, seq uint64, removedNothing bool) {
 	s.forwardedMu.Lock()
 	defer s.forwardedMu.Unlock()
-	d, ok := s.sentDeletes[username]
-	if !ok || d.backendID == backendID || time.Since(d.at) > deleteRepeatWindow {
-		return "", false
+	ds := s.sentDeletes[username]
+	i := slices.IndexFunc(ds, func(d sentDelete) bool { return d.seq == seq })
+	switch {
+	case i < 0:
+	case !removedNothing:
+		ds[i].at, ds[i].ended = time.Now(), true
+	case len(ds) == 1:
+		delete(s.sentDeletes, username)
+	default:
+		s.sentDeletes[username] = slices.Delete(ds, i, i+1)
 	}
-	if d.backendID == "" {
-		return s.localBackendID(), true
-	}
-	return d.backendID, true
 }

@@ -26,6 +26,8 @@ type boxPeer struct {
 	list    string            // when set, the list answer instead of its own box
 	deletes int
 	lost    bool // a delete removes the box and its answer is lost
+	// refuseDelete, when set, is what a delete is answered with; the box stays.
+	refuseDelete int
 }
 
 func (p *boxPeer) sent() int {
@@ -64,6 +66,10 @@ func (p *boxPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"code":5,"message":"container not found"}`, http.StatusNotFound)
 	case r.Method == http.MethodDelete:
 		p.deletes++
+		if p.refuseDelete != 0 {
+			w.WriteHeader(p.refuseDelete)
+			return
+		}
 		p.has = false
 		if p.lost {
 			panic(http.ErrAbortHandler)
@@ -175,16 +181,6 @@ func TestGetContainer_TwoPeersBoxesReadTheSameEveryTime(t *testing.T) {
 	for i := 0; i < lookups; i++ {
 		wantAlice(t, h.s, pb.ContainerState_CONTAINER_STATE_RUNNING, "a", "")
 	}
-}
-
-// A peer that itself has "b" as a peer lists b's box too: that is one box.
-func TestDeleteContainer_ABoxListedThroughAnotherPeerIsOneBox(t *testing.T) {
-	h, a, b := boxPeersHost(t, "b")
-	a.list = `{"containers":[{"name":"alice-container","username":"alice","backendId":"b"}]}`
-
-	deleteAliceOK(t, h.s)
-
-	wantSent(t, a, b, 0, 1)
 }
 
 func TestDeleteContainer_ARetryDoesNotReachTheOtherBox(t *testing.T) {

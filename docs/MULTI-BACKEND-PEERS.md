@@ -115,10 +115,12 @@ A read and a delete choose the box by the same rule:
 2. Otherwise the box of the last create this daemon sent to a backend, when the box listed elsewhere is known to be older than that create.
 3. Otherwise the box the only listing backend has.
 
-If several backends list a box and none of these decides, a read answers the same one each time, and a delete is refused: nothing is removed, and the error names the backends. A delete is also refused when:
+If several backends list a box and none of these decides, a read answers the same one each time, and a delete is refused: nothing is removed, and the error names the backends. This includes one box seen twice, because a peer lists the boxes of its own peers too: backend ids are each daemon's own names, so the daemon cannot prove that two entries are the same box. A delete is also refused when:
 
 - the backend the last create was sent to cannot be reached, and the box another backend lists is not known to be older;
-- it follows a delete that was sent to another backend in the last 10 minutes, with no create since. A repeated request must not remove the box that is left.
+- another delete was sent to a different backend, and is still running or ended in the last 10 minutes, with no create since. A repeated request must not remove the box that is left. A delete that the backend answered with a client error (4xx, except a timeout) removed nothing and does not count; one that failed in any other way may have removed the box, and counts. Deletes that name a backend, and those the daemon makes itself, such as an expired TTL, do not count.
+
+If the daemon has a box of the user and cannot delete it, or cannot tell whether it has one, that error is the answer and no peer is asked.
 
 To delete one of the boxes, name its backend:
 
@@ -126,11 +128,16 @@ To delete one of the boxes, name its backend:
 containarium delete alice --backend-id backend-b --server <daemon>
 ```
 
-The API field is `backend_id` (`DELETE /v1/containers/alice?backend_id=backend-b`). A named delete touches no other backend. A daemon that predates the field ignores it.
+The API field is `backend_id` (`DELETE /v1/containers/alice?backend_id=backend-b`). A named delete touches no other backend. The daemon first reads the box from the named peer. If the peer has no box of the user itself, only one on a peer of its own, nothing is deleted: send the delete to a daemon that is connected to that backend.
+
+Daemons that predate the field:
+
+- The daemon that gets the request ignores `backend_id` and deletes whichever box it picks.
+- A named peer that is older is still protected by the read above. It can remove a box on one of its own peers only if it also has a box or create of the user itself, and that box goes away after the read, or cannot be deleted (for example, it is running and `force` is not set), or is a create still in flight or failed, on versions that do not keep that delete to themselves. Upgrade the peers before you rely on `backend_id` with peers that have peers.
 
 While the backend of a newer create cannot be reached and an older box is listed elsewhere, a read is an error too, also once that create has finished.
 
-Any other backend being unreachable does not stop a delete; the reply names the backends that were not checked. What the daemon knows about earlier creates and deletes is in memory, so after a restart two boxes that could be told apart before are refused. Operations other than get and delete do not use this rule: with two boxes they act on the first one found.
+Any other backend being unreachable does not stop a delete; the reply names the backends that were not checked. What the daemon knows about earlier creates and deletes is in memory, so after a restart two boxes that could be told apart before are refused. Operations other than get and delete do not use this rule: with two boxes they act on the first one found ([#4868](https://github.com/FootprintAI/Containarium/issues/4868)). The web UI cannot name a backend yet ([#4867](https://github.com/FootprintAI/Containarium/issues/4867)).
 
 ### Supported Peer Operations
 

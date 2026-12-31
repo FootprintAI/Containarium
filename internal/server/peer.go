@@ -1088,6 +1088,15 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 	return all, unreachable
 }
 
+// ownedByListingPeer reports whether a box that a daemon answered with is its
+// own, and not one it got from a peer of its own. A daemon passes a peer's box
+// on with a backend id and without a creation time (fetchContainers drops it);
+// its own has a time, or, for a create that is in flight or failed, no backend
+// id. Daemons of any version do so.
+func ownedByListingPeer(backendID string, createdAt int64) bool {
+	return backendID == "" || createdAt > 0
+}
+
 // fetchContainers fetches containers from a single peer.
 func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, error) {
 	// Addr includes proxy path, e.g. "10.130.0.13:8888/peer/tunnel-node-a-gpu"
@@ -1132,6 +1141,7 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 			Labels    map[string]string `json:"labels"`
 			GpuDevice string            `json:"gpuDevice"`
 			BackendID string            `json:"backendId"`
+			CreatedAt json.Number       `json:"createdAt"`
 			// A pointer so a peer that predates the field (omits it) is
 			// distinguishable from an explicit false (#2858).
 			PodmanEnabled *bool `json:"podmanEnabled"`
@@ -1159,6 +1169,13 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 		// flag was recorded.
 		podmanEnabled := c.PodmanEnabled == nil || *c.PodmanEnabled
 
+		// CreatedAt itself is not passed on: ownedByListingPeer relies on that.
+		createdAt, _ := c.CreatedAt.Int64()
+		behind := ""
+		if !ownedByListingPeer(c.BackendID, createdAt) {
+			behind = c.BackendID
+		}
+
 		containers = append(containers, incus.ContainerInfo{
 			Name:            c.Name,
 			PodmanEnabled:   podmanEnabled,
@@ -1170,7 +1187,7 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 			GPU:             c.GpuDevice,
 			Labels:          c.Labels,
 			BackendID:       pc.ID, // Tag with peer's backend ID
-			ListedBackendID: c.BackendID,
+			BehindBackendID: behind,
 			// Bounded again: the peer is another daemon, not this one.
 			ProvisioningWarnings: incus.BoundProvisioningWarnings(c.ProvisioningWarnings),
 		})

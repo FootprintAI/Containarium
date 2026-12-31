@@ -19,7 +19,7 @@ type backendDaemon struct {
 	calls  []string
 }
 
-const bothBackends = `user \"alice\" has a box on more than one backend (\"a\", \"b\")`
+const bothBackends = `more than one backend lists a box of user \"alice\" (\"a\"; \"b\")`
 
 func (d *backendDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()

@@ -298,9 +298,9 @@ type ContainerServer struct {
 	// forwardedDeletes: username -> peer -> number of the last delete that
 	// acted on it (#4558), guarded by forwardedMu.
 	forwardedDeletes map[string]map[string]uint64
-	// sentDeletes: username -> the last delete that named no backend (#4803),
+	// sentDeletes: username -> the deletes that named no backend (#4803),
 	// guarded by forwardedMu.
-	sentDeletes  map[string]sentDelete
+	sentDeletes  map[string][]sentDelete
 	forwardedSeq atomic.Uint64
 	// Monitoring URLs (set by DualServer after setup)
 	victoriaMetricsURL string
@@ -1952,15 +1952,12 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 			if deletedOn == "" {
 				s.noteLocalDelete(req.Username, deleteSeq)
 			}
-			if req.BackendId == "" {
-				s.noteSentDelete(req.Username, deleteSeq, deletedOn)
-			}
 		}
 	}()
 
 	// A named backend is the whole reach of the delete (#4803).
 	if req.BackendId != "" && reach == deleteOnAnyBackend {
-		if req.BackendId != s.localBackendID() {
+		if req.BackendId != s.localBackendID() && req.BackendId != ownBackendOnly {
 			if err := s.deleteOnNamedPeer(ctx, req); err != nil {
 				return nil, err
 			}
@@ -1971,6 +1968,18 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 			}, nil
 		}
 		reach = deleteLocalOnly
+	}
+
+	// Recorded before anything is deleted, so that a repeat sent meanwhile does
+	// not go on to another box. Only a caller's delete that names no backend is
+	// one that a later one can repeat (#4803).
+	repeatable := reach == deleteOnAnyBackend
+	removedNothing := false
+	if repeatable {
+		if err := s.reserveDelete(req.Username, deleteSeq, ""); err != nil {
+			return nil, err
+		}
+		defer func() { s.settleDelete(req.Username, deleteSeq, err != nil && removedNothing) }()
 	}
 
 	// Claim any in-flight async creation before touching the instance (#1035).
@@ -2031,6 +2040,7 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 	if err != nil {
 		noInstance := incus.IsNotFound(err)
 		instanceMayRemain = !noInstance
+		removedNothing = noInstance || s.stillHasBox(ctx, req.Username)
 		leftNothing := noInstance && failedCreate != nil
 		// Not found locally — try peers, unless the caller asked for this
 		// daemon's box only. A create that failed on this daemon is what a
@@ -2038,22 +2048,20 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		// a peer lists is not the one meant (#4793). The same holds for a
 		// create still in flight here, which reads CREATING (#4806), and for
 		// one already cancelled that has not ended (#4838).
-		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil && !createInFlight {
-			// A read reports this daemon's own box when it has one, so failing
-			// to delete it is the answer, not a reason to delete another.
-			if !noInstance {
-				if info, gerr := s.boxes().Get(ctx, box.BoxRef{Tenant: req.Username}); gerr == nil && info != nil {
-					return nil, fmt.Errorf("failed to delete container: %w", err)
-				}
-			}
-			d, refused := s.choosePeerDelete(ctx, req, fwdRec, olderBoxes, noInstance, err)
+		// Nor does it go on when this daemon could not delete its own box or
+		// could not tell whether it has one: that error is the answer (#4803).
+		if s.peerPool != nil && reach == deleteOnAnyBackend && noInstance && failedCreate == nil && !createInFlight {
+			s.settleDelete(req.Username, deleteSeq, true)
+			d, refused := s.choosePeerDelete(ctx, req, fwdRec, olderBoxes)
 			if refused != nil {
 				return nil, refused
 			}
 			if d.backendID != "" {
-				if fwdErr := s.forwardDeleteTo(d.backendID, req, extractAuthToken(ctx)); fwdErr != nil {
-					// It may have been carried out and its answer lost.
-					s.noteSentDelete(req.Username, deleteSeq, d.backendID)
+				if err := s.reserveDelete(req.Username, deleteSeq, d.backendID); err != nil {
+					return nil, err
+				}
+				var fwdErr error
+				if removedNothing, fwdErr = s.forwardDeleteTo(d.backendID, req, extractAuthToken(ctx)); fwdErr != nil {
 					return nil, fwdErr
 				}
 				deletedOn = d.backendID
@@ -2128,6 +2136,12 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		Message:       fmt.Sprintf("Container for user %s deleted successfully", req.Username),
 		ContainerName: containerName,
 	}, nil
+}
+
+// stillHasBox reports whether this daemon can say that it has username's box.
+func (s *ContainerServer) stillHasBox(ctx context.Context, username string) bool {
+	info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: username})
+	return err == nil && info != nil
 }
 
 // supersedeEarlierCreates is called once a synchronous or Box CR create

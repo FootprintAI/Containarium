@@ -13,6 +13,9 @@ var (
 	deleteBackendID string
 )
 
+// backendIDUsage describes --backend-id for `delete` and `box delete`.
+const backendIDUsage = "Delete the box on this backend only (needs a daemon that supports it; an older one ignores it)"
+
 var deleteCmd = &cobra.Command{
 	Use:   "delete <username>",
 	Short: "Delete a container",
@@ -47,21 +50,16 @@ func init() {
 	rootCmd.AddCommand(deleteCmd)
 
 	deleteCmd.Flags().BoolVarP(&forceDelete, "force", "f", false, "Force delete even if container is running")
-	deleteCmd.Flags().StringVar(&deleteBackendID, "backend-id", "", "Delete the box on this backend only (needs a daemon that supports it; an older one ignores it)")
+	deleteCmd.Flags().StringVar(&deleteBackendID, "backend-id", "", backendIDUsage)
 }
 
 func runDelete(cmd *cobra.Command, args []string) error {
 	return deleteBoxOn(args[0], deleteBackendID, forceDelete)
 }
 
-// deleteBox deletes the container for username, remote or local, and (local
-// mode only) the jump-server account. Shared by `delete` and `box delete`.
-func deleteBox(username string, force bool) error {
-	return deleteBoxOn(username, "", force)
-}
-
-// deleteBoxOn is deleteBox for the box on backendID only, "" for the one the
-// daemon takes to be meant (#4803).
+// deleteBoxOn deletes the container for username, remote or local, and (local
+// mode only) the jump-server account: the box on backendID only, or with "" the
+// one the daemon takes to be meant (#4803). Shared by `delete` and `box delete`.
 func deleteBoxOn(username, backendID string, force bool) error {
 	if backendID != "" && serverAddr == "" {
 		return fmt.Errorf("--backend-id requires --server: local mode has no other backend")
