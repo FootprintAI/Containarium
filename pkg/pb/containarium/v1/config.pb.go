@@ -2620,8 +2620,12 @@ func (x *TriggerUpgradeResponse) GetTargetVersion() string {
 
 // GetUpgradeStatusRequest polls an upgrade started by TriggerUpgrade.
 type GetUpgradeStatusRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	UpgradeId     string                 `protobuf:"bytes,1,opt,name=upgrade_id,json=upgradeId,proto3" json:"upgrade_id,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	UpgradeId string                 `protobuf:"bytes,1,opt,name=upgrade_id,json=upgradeId,proto3" json:"upgrade_id,omitempty"`
+	// Backend that runs the upgrade: the backend_id given to TriggerUpgrade.
+	// Empty = the local daemon; a peer id forwards the poll to that peer, which
+	// keeps the job in its own memory. #4824.
+	BackendId     string `protobuf:"bytes,2,opt,name=backend_id,json=backendId,proto3" json:"backend_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2659,6 +2663,13 @@ func (*GetUpgradeStatusRequest) Descriptor() ([]byte, []int) {
 func (x *GetUpgradeStatusRequest) GetUpgradeId() string {
 	if x != nil {
 		return x.UpgradeId
+	}
+	return ""
+}
+
+func (x *GetUpgradeStatusRequest) GetBackendId() string {
+	if x != nil {
+		return x.BackendId
 	}
 	return ""
 }
@@ -5710,10 +5721,12 @@ const file_containarium_v1_config_proto_rawDesc = "" +
 	"\amessage\x18\x04 \x01(\tR\amessage\x12\x1d\n" +
 	"\n" +
 	"backend_id\x18\x05 \x01(\tR\tbackendId\x12%\n" +
-	"\x0etarget_version\x18\x06 \x01(\tR\rtargetVersion\"8\n" +
+	"\x0etarget_version\x18\x06 \x01(\tR\rtargetVersion\"W\n" +
 	"\x17GetUpgradeStatusRequest\x12\x1d\n" +
 	"\n" +
-	"upgrade_id\x18\x01 \x01(\tR\tupgradeId\"\xbb\x01\n" +
+	"upgrade_id\x18\x01 \x01(\tR\tupgradeId\x12\x1d\n" +
+	"\n" +
+	"backend_id\x18\x02 \x01(\tR\tbackendId\"\xbb\x01\n" +
 	"\x18GetUpgradeStatusResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12'\n" +
 	"\x0fcurrent_version\x18\x02 \x01(\tR\x0ecurrentVersion\x12\x14\n" +
