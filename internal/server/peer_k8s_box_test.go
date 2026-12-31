@@ -151,6 +151,25 @@ func TestGetContainer_KubernetesPeerBox(t *testing.T) {
 	}
 }
 
+func TestGetContainer_KubernetesPeerBoxStillProvisioning(t *testing.T) {
+	s, _ := frontOf(t, `{"containers":[{"name":"box","username":"alice","state":"CONTAINER_STATE_PROVISIONING"}]}`)
+	got, err := s.GetContainer(asyncCreateCtx(context.Background()), &pb.GetContainerRequest{Username: "alice"})
+	if err != nil {
+		t.Fatalf("GetContainer: %v", err)
+	}
+	if got.GetContainer().GetState() != pb.ContainerState_CONTAINER_STATE_PROVISIONING {
+		t.Fatalf("state = %v, want PROVISIONING", got.GetContainer().GetState())
+	}
+
+	list, err := s.ListContainers(adminListCtx(), &pb.ListContainersRequest{})
+	if err != nil {
+		t.Fatalf("ListContainers: %v", err)
+	}
+	if cs := list.GetContainers(); len(cs) != 1 || cs[0].GetState() != pb.ContainerState_CONTAINER_STATE_PROVISIONING {
+		t.Fatalf("listed %v, want one box in PROVISIONING", cs)
+	}
+}
+
 // A box relayed by a third peer is dropped when its own backend lists the
 // user's box, and not because that backend lists another user's.
 func TestListedBox_KubernetesBoxAlsoRelayed(t *testing.T) {

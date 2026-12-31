@@ -1157,6 +1157,8 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 			state = "Running"
 		case "CONTAINER_STATE_STOPPED":
 			state = "Stopped"
+		case "CONTAINER_STATE_PROVISIONING":
+			state = "Provisioning"
 		}
 
 		// Absent = an older peer: report true, as every box did before the
