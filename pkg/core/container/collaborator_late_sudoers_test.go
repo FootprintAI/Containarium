@@ -23,7 +23,8 @@ const boxSudoersDir = "/etc/sudoers.d/"
 // name them run there. The first call of the held kind takes effect only once
 // release is closed, like a call abandoned at the deadline that the box still
 // carries out. Kinds are "push" and "install" for the sudoers file, "push keys"
-// and "place keys" for the SSH keys, and "usermod".
+// and "place keys" for the SSH keys, "usermod", and "claim" for a replacement of
+// the claim file.
 type lateSudoersBackend struct {
 	*accountBackend
 	dir  string // /etc/sudoers.d
@@ -31,6 +32,8 @@ type lateSudoersBackend struct {
 	hold string
 	// afterPush, when set, runs after a file push that was not held.
 	afterPush func(path string)
+	// afterRead, when set, runs after the claim file is read.
+	afterRead func()
 	once      sync.Once
 	release   chan struct{}
 	landed    chan struct{}
@@ -161,6 +164,23 @@ func (f *lateSudoersBackend) Exec(c string, command []string) error {
 		return f.maybeHold("place keys", run)
 	}
 	return f.maybeHold(step[0], run)
+}
+
+// ExecWithOutput runs the commands that name the box's directories there.
+func (f *lateSudoersBackend) ExecWithOutput(c string, command []string) (string, string, error) {
+	args, mapped := make([]string, len(command)), false
+	for i, arg := range command {
+		local, ok := f.local(arg)
+		args[i], mapped = local, mapped || ok
+	}
+	if !mapped {
+		return f.accountBackend.ExecWithOutput(c, command)
+	}
+	out, err := exec.Command(args[0], args[1:]...).Output() // #nosec G204 -- test fake, arguments from the code under test
+	if f.afterRead != nil {
+		f.afterRead()
+	}
+	return string(out), "", err
 }
 
 // files returns the directory's content, split by whether sudo reads the file:
@@ -451,5 +471,176 @@ func TestCreateCollaboratorUser_SupersededGroupStepFailsTheCreate(t *testing.T) 
 	cm := &CollaboratorManager{manager: &Manager{incus: fake}}
 	if err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, nil, false, true, false); !errors.Is(err, errSuperseded) {
 		t.Fatalf("err = %v, want errSuperseded", err)
+	}
+}
+
+// stuckAccountBackend is a box where userdel fails, and with keepFiles the
+// removal of the account's files too.
+type stuckAccountBackend struct {
+	*lateSudoersBackend
+	keepFiles bool
+}
+
+func (f *stuckAccountBackend) Exec(c string, command []string) error {
+	switch step := boxStep(command); {
+	case step[0] == "userdel", f.keepFiles && step[0] == "rm":
+		return &incus.ExitError{Code: 12}
+	}
+	return f.lateSudoersBackend.Exec(c, command)
+}
+
+// landHeld lets the held call take effect and waits until it has.
+func landHeld(t *testing.T, fake *lateSudoersBackend, release func()) {
+	t.Helper()
+	release()
+	select {
+	case <-fake.landed:
+	case <-time.After(10 * time.Second):
+		t.Error("the held call never took effect")
+	}
+}
+
+// #4723: an abandoned add whose rollback cannot delete the account. Its late
+// step must still change nothing.
+func TestAddCollaborator_LateStepsAfterFailedRollbackAreSkipped(t *testing.T) {
+	for _, tc := range []struct {
+		hold      string
+		keepFiles bool
+	}{{"usermod", false}, {"push keys", true}, {"place keys", true}} {
+		t.Run(tc.hold, func(t *testing.T) {
+			shrinkCollaboratorBounds(t, time.Second, 10*time.Second, 10*time.Second)
+			fake := newLateSudoersBackend(t, tc.hold)
+			release := sync.OnceFunc(func() { close(fake.release) })
+			t.Cleanup(release)
+			cm := &CollaboratorManager{manager: &Manager{incus: &stuckAccountBackend{fake, tc.keepFiles}}}
+
+			err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, []string{rbKey}, false, true, false)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("add: err = %v, want a deadline error", err)
+			}
+			groups := fake.contents(t, "groups", rbAccount)
+			landHeld(t, fake, release)
+
+			if got := fake.contents(t, "groups", rbAccount); got != groups {
+				t.Errorf("the late step changed the runtime groups from %q to %q", groups, got)
+			}
+			if keys := fake.contents(t, "home", rbAccount, ".ssh", "authorized_keys"); keys != "" {
+				t.Errorf("the late step installed SSH keys: %q", keys)
+			}
+		})
+	}
+}
+
+// A removal and the rollback of a finished create also end the earlier add's
+// claim, whether or not userdel works.
+func TestCollaboratorRemovalAndRollback_ReplaceTheClaim(t *testing.T) {
+	for name, run := range map[string]func(cm *CollaboratorManager){
+		"remove":   func(cm *CollaboratorManager) { _ = cm.RemoveCollaborator(rbOwner, "alice") },
+		"rollback": func(cm *CollaboratorManager) { _ = cm.rollbackAdd(rbBox, rbAccount, false, errors.New("no row")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
+			fake := newLateSudoersBackend(t, "")
+			cm := &CollaboratorManager{manager: &Manager{incus: &stuckAccountBackend{lateSudoersBackend: fake}},
+				removeRow:   func(context.Context, string, string) error { return nil },
+				lockAccount: func(context.Context, string, string) (func(), error) { return func() {}, nil }}
+			if err := cm.claimAdd(rbBox, rbAccount, "first"); err != nil {
+				t.Fatal(err)
+			}
+			run(cm)
+			if err := cm.execIfCurrent(rbBox, rbAccount, "first", "true"); !errors.Is(err, errSuperseded) {
+				t.Errorf("step of the earlier add: err = %v, want errSuperseded", err)
+			}
+		})
+	}
+}
+
+// #4723: the claim of an abandoned add, or of an abandoned removal, reaches the
+// box while a retry is running. The retry must finish.
+func TestAddCollaborator_LateClaimDoesNotCancelARetry(t *testing.T) {
+	for _, tc := range []struct {
+		name, abandoned string
+		// afterRead lands the late claim between the retry's read of the claim
+		// and its write, instead of after its claim.
+		afterRead bool
+	}{
+		{name: "add, after the retry claimed", abandoned: "add"},
+		{name: "add, while the retry claims", abandoned: "add", afterRead: true},
+		{name: "removal, after the retry claimed", abandoned: "remove"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shrinkCollaboratorBounds(t, time.Second, 10*time.Second, time.Second)
+			stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
+			fake := newLateSudoersBackend(t, "claim")
+			release := sync.OnceFunc(func() { close(fake.release) })
+			t.Cleanup(release)
+			rows := newRowTable()
+			cm := &CollaboratorManager{manager: &Manager{incus: fake}, getRow: rows.get, addRow: rows.add,
+				removeRow:   func(context.Context, string, string) error { return nil },
+				lockAccount: func(context.Context, string, string) (func(), error) { return func() {}, nil }}
+
+			if tc.abandoned == "add" {
+				if _, err := cm.AddCollaborator(rbOwner, "alice", []string{rbKey}, false, true); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("first add: err = %v, want a deadline error", err)
+				}
+			} else if err := cm.RemoveCollaborator(rbOwner, "alice"); err != nil {
+				t.Fatal(err)
+			}
+			land := sync.OnceFunc(func() { landHeld(t, fake, release) })
+			if tc.afterRead {
+				fake.afterRead = land
+			} else {
+				fake.afterPush = func(string) { land() }
+			}
+			addStepsTimeout = 20 * time.Second
+			if _, err := cm.AddCollaborator(rbOwner, "alice", []string{rbKey}, false, true); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if keys := fake.contents(t, "home", rbAccount, ".ssh", "authorized_keys"); keys != rbKey+"\n" {
+				t.Errorf("authorized_keys = %q, want the retry's key", keys)
+			}
+		})
+	}
+}
+
+// A late step that hangs in the box does not stop a removal from going on.
+func TestRevokeCollaboratorUser_GoesOnPastAHungStep(t *testing.T) {
+	old := revokeClaimWait
+	revokeClaimWait = time.Second
+	t.Cleanup(func() { revokeClaimWait = old })
+	fake := newLateSudoersBackend(t, "")
+	fake.accounts[rbAccount] = true
+	cm := &CollaboratorManager{manager: &Manager{incus: fake}}
+	if err := cm.claimAdd(rbBox, rbAccount, "first"); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	started, finish := filepath.Join(dir, "started"), filepath.Join(dir, "finish")
+	step := make(chan error, 1)
+	go func() {
+		step <- cm.execIfCurrent(rbBox, rbAccount, "first", "sh", "-c",
+			`: >"$1"; while [ ! -e "$2" ]; do sleep 0.02; done`, "sh", started, finish)
+	}()
+	t.Cleanup(func() {
+		if err := os.WriteFile(finish, nil, 0o600); err != nil {
+			t.Error(err)
+		}
+		if err := <-step; err != nil {
+			t.Error(err)
+		}
+	})
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the step did not start")
+		}
+	}
+	if err := cm.revokeCollaboratorUser(rbBox, rbAccount); err != nil {
+		t.Fatal(err)
+	}
+	if fake.accounts[rbAccount] {
+		t.Error("the account was not removed")
 	}
 }

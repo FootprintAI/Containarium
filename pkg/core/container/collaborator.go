@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,6 +42,9 @@ var (
 	addRollbackTimeout = 30 * time.Second
 	// removeStepsTimeout bounds a remove's in-box commands.
 	removeStepsTimeout = 2 * time.Minute
+	// revokeClaimWait bounds how long a removal or rollback waits for a late
+	// add step that is running in the box before it goes on without it.
+	revokeClaimWait = 5 * time.Second
 )
 
 var errNoStore = errors.New("lock collaborator account: no collaborator store")
@@ -240,7 +244,7 @@ func (cm *CollaboratorManager) rollbackAdd(containerName, accountName string, ju
 	errs := []error{cause}
 	box, cancel := cm.inBox(addRollbackTimeout)
 	defer cancel()
-	if err := box.removeCollaboratorUser(containerName, accountName); err != nil {
+	if err := box.revokeCollaboratorUser(containerName, accountName); err != nil {
 		log.Printf("Warning: roll back account %q on %q after a failed add: %v", accountName, containerName, err)
 		errs = append(errs, fmt.Errorf("roll back account %q: %w", accountName, err))
 	}
@@ -353,7 +357,7 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 		}
 		box, cancel := cm.inBox(addRollbackTimeout)
 		defer cancel()
-		if rbErr := box.removeCollaboratorUser(containerName, accountName); rbErr != nil {
+		if rbErr := box.revokeCollaboratorUser(containerName, accountName); rbErr != nil {
 			log.Printf("Warning: roll back account %q on %q after a failed create: %v", accountName, containerName, rbErr)
 		}
 	}()
@@ -415,14 +419,16 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 	return nil
 }
 
-// addSupersededExit is what execIfCurrent's script exits with when a later add
-// of the account has started. usermod and install do not use it.
+// addSupersededExit is what execIfCurrent's and replaceClaim's scripts exit
+// with when the claim is no longer the one they expect. usermod and install do
+// not use it.
 const addSupersededExit = 75
 
-var errSuperseded = errors.New("a later add of this collaborator has started")
+var errSuperseded = errors.New("a later add or removal of this collaborator has started")
 
-// addClaimPath is the in-box file that names the latest add of an account. Only
-// root can write to /run, and a restart, which ends every late command, clears it.
+// addClaimPath is the in-box file that names the latest add, removal or rollback
+// of an account. Only root can write to /run, and a restart, which ends every
+// late command, clears it.
 func addClaimPath(accountName string) string {
 	return "/run/containarium.collaborator-add." + accountName
 }
@@ -431,15 +437,58 @@ func addClaimPath(accountName string) string {
 // earlier adds staged. The commands an earlier add runs through execIfCurrent
 // have finished when it returns, or will not run at all (#4614).
 func (cm *CollaboratorManager) claimAdd(containerName, accountName, addID string) error {
-	// $1 = claim file, $2 = this add, $3 = SSH key staging path.
-	const claim = `set -e
+	return cm.replaceClaim(containerName, accountName, addID, "")
+}
+
+// claimAttempts bounds how often replaceClaim starts over because the claim
+// changed under it, which takes an abandoned call landing at that moment.
+const claimAttempts = 3
+
+// replaceClaim puts id in the account's claim file, but only in place of the
+// claim it has just read. A claim call given up on at the deadline can still run
+// later (deadlineBackend); by then a retry has replaced the claim it expects, so
+// it changes nothing and does not cancel the retry (#4723). If it lands between
+// the read and the write here, this call reads again.
+//
+// It waits for a running execIfCurrent command: without limit when wait is "",
+// else for wait seconds, after which it replaces the claim all the same.
+func (cm *CollaboratorManager) replaceClaim(containerName, accountName, id, wait string) error {
+	const read = `[ ! -e "$1" ] || cat -- "$1"`
+	// $1 = claim file, $2 = the new claim, $3 = SSH key staging path,
+	// $4 = the claim to replace, $5 = seconds to wait for the lock.
+	const replace = `set -e
 umask 077
 exec 9>>"$1"
-flock 9
-printf %s "$2" >"$1"
+if [ -n "$5" ]; then flock -w "$5" 9 || :; else flock 9; fi
+[ "$(cat "$1")" = "$4" ] || exit %d
+printf %%s "$2" >"$1"
 rm -f -- "$3".pending-*`
-	return cm.manager.incus.Exec(containerName, []string{"/bin/sh", "-c", claim, "claim",
-		addClaimPath(accountName), addID, addSSHKeysStagingPath(accountName)})
+	path := addClaimPath(accountName)
+	for range claimAttempts {
+		current, _, err := cm.manager.incus.ExecWithOutput(containerName, []string{"/bin/sh", "-c", read, "read-claim", path})
+		if err != nil {
+			return fmt.Errorf("read the claim: %w", err)
+		}
+		err = cm.manager.incus.Exec(containerName, []string{"/bin/sh", "-c", fmt.Sprintf(replace, addSupersededExit), "claim",
+			path, id, addSSHKeysStagingPath(accountName), current, wait})
+		var exit *incus.ExitError
+		if !errors.As(err, &exit) || exit.Code != addSupersededExit {
+			return err
+		}
+	}
+	return errSuperseded
+}
+
+// revokeCollaboratorUser is removeCollaboratorUser for a removal or a rollback:
+// it first replaces the claim, so that no late step of an earlier add acts on an
+// account that userdel then fails to delete (#4723). A claim that cannot be
+// replaced is logged and does not stop the removal.
+func (cm *CollaboratorManager) revokeCollaboratorUser(containerName, accountName string) error {
+	wait := strconv.Itoa(int(revokeClaimWait / time.Second))
+	if err := cm.replaceClaim(containerName, accountName, rand.Text(), wait); err != nil {
+		log.Printf("Warning: stop earlier adds of %q on %q: %v", accountName, containerName, err)
+	}
+	return cm.removeCollaboratorUser(containerName, accountName)
 }
 
 // execIfCurrent runs command in the box if addID is still the account's latest
@@ -573,7 +622,7 @@ func (cm *CollaboratorManager) RemoveCollaborator(ownerUsername, collaboratorUse
 	// Remove user from container (best effort)
 	box, cancel := cm.inBox(removeStepsTimeout)
 	defer cancel()
-	if err := box.removeCollaboratorUser(containerName, accountName); err != nil {
+	if err := box.revokeCollaboratorUser(containerName, accountName); err != nil {
 		fmt.Printf("Warning: failed to remove user from container: %v\n", err)
 	}
 
