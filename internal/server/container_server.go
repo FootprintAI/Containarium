@@ -80,6 +80,10 @@ type PendingCreation struct {
 	// log what actually happened, and keeps the doomed creation out of the
 	// CREATING/ERROR state that Get/List would otherwise report.
 	Cancelled bool
+	// cancelKept records that a delete which met this cancelled create
+	// reported success, so a delete that fails no longer reverts the
+	// cancellation (#4838).
+	cancelKept bool
 	// seq orders this create among the daemon's creates, forwarded ones
 	// included (nextForwardedCreationSeq).
 	seq uint64
@@ -1891,6 +1895,16 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		log.Printf("Delete for %q arrived while its creation was still provisioning; cancelling the create", req.Username)
 	}
 
+	// A delete sent again before a cancelled create has ended cancels nothing
+	// new, and is still a delete of that create (#4838).
+	cancelling := s.cancellingCreation(req.Username)
+	defer func() {
+		if err == nil {
+			s.keepCancellation(cancelling)
+		}
+	}()
+	createInFlight := cancelledCreate || cancelling != nil
+
 	// A failed create's ERROR ends with the box (#4535). Read after the cancel
 	// above, so a create that failed just before it is seen here.
 	failedCreate := s.loadFailedCreation(req.Username)
@@ -1933,8 +1947,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		// daemon's box only. A create that failed on this daemon is what a
 		// read reports, so its delete stays here too: a box of the user that
 		// a peer lists is not the one meant (#4793). The same holds for a
-		// create still in flight here, which reads CREATING (#4806).
-		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil && !cancelledCreate {
+		// create still in flight here, which reads CREATING (#4806), and for
+		// one already cancelled that has not ended (#4838).
+		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil && !createInFlight {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 			// A delete acts on what a read reports (#4615). Beside a box older
@@ -2009,7 +2024,7 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		}
 		// The create has no instance yet: cancelling it is the delete, and
 		// its goroutine removes the box it goes on to finish.
-		if noInstance && cancelledCreate {
+		if noInstance && createInFlight {
 			return &pb.DeleteContainerResponse{
 				Message:       fmt.Sprintf("Creation for user %s cancelled; a box it goes on to finish is removed", req.Username),
 				ContainerName: containerName,
@@ -2136,16 +2151,40 @@ func (s *ContainerServer) cancelPendingCreation(username string) bool {
 	return true
 }
 
+// cancellingCreation returns the user's pending entry if a delete cancelled it
+// and it has not ended, or nil. A create accepted since takes over from it, so
+// an entry it superseded is not returned: a delete then means the newer box.
+func (s *ContainerServer) cancellingCreation(username string) *PendingCreation {
+	s.pendingMu.RLock()
+	defer s.pendingMu.RUnlock()
+	if p := s.pendingCreations[username]; p != nil && p.Cancelled && !p.Done && !p.superseded {
+		return p
+	}
+	return nil
+}
+
+// keepCancellation makes p's cancellation final: a delete that met it reported
+// success. A nil p is a no-op.
+func (s *ContainerServer) keepCancellation(p *PendingCreation) {
+	if p == nil {
+		return
+	}
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	p.cancelKept = true
+}
+
 // uncancelPendingCreation reverts a cancellation whose delete then failed, so
 // a creation that is still genuinely running keeps reporting its real state.
-// No-op unless this delete is the one that set the flag.
+// It acts only for the delete that set the flag, and only while no delete that
+// met the cancelled create has reported success.
 func (s *ContainerServer) uncancelPendingCreation(username string, cancelled bool) {
 	if !cancelled {
 		return
 	}
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
-	if pending, exists := s.pendingCreations[username]; exists {
+	if pending, exists := s.pendingCreations[username]; exists && !pending.cancelKept {
 		pending.Cancelled = false
 	}
 }
