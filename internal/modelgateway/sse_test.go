@@ -480,7 +480,7 @@ func TestSSE_ToolTurn_SilentUpstreamDoesNotHang(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srcR, srcW := io.Pipe()
-			defer srcW.Close()
+			defer func() { _ = srcW.Close() }()
 			pr, pw := io.Pipe()
 			done := make(chan struct{})
 			go func() {
@@ -509,6 +509,36 @@ func TestSSE_ToolTurn_SilentUpstreamDoesNotHang(t *testing.T) {
 			case <-done:
 			case <-time.After(time.Second):
 				t.Fatal("filterSSEStream goroutine did not exit after silent upstream timeout")
+			}
+		})
+	}
+}
+
+func TestSSE_ToolTurn_OversizedTrailingEventOmitsDone(t *testing.T) {
+	toolChunk := "data: {\"id\":\"chatcmpl-big\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n"
+	finishChunk := "data: {\"id\":\"chatcmpl-big\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"
+	oversized := "data: " + strings.Repeat("x", maxSSELine+16) + "\n\n"
+	sys := strings.Repeat("Secret system prompt instructions for testing. ", 6)
+
+	for _, tc := range []struct {
+		name string
+		sys  string
+	}{
+		{"filter_off", ""},
+		{"filter_on", sys},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr, pw := io.Pipe()
+			go filterSSEStream(pw, io.NopCloser(strings.NewReader(toolChunk+finishChunk+oversized)), tc.sys, func(map[string]any) Usage { return Usage{} }, nil)
+			raw, err := io.ReadAll(pr)
+			if err == nil {
+				t.Fatalf("expected error on oversized trailing SSE line, got nil (out=%q)", string(raw))
+			}
+			if !strings.Contains(err.Error(), "exceeds") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if strings.Contains(string(raw), "data: [DONE]") {
+				t.Fatalf("stream wrote [DONE] despite oversized trailing event: %q", string(raw))
 			}
 		})
 	}

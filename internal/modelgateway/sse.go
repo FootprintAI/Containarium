@@ -444,6 +444,7 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 			usage     Usage
 			gotUsage  bool
 			canceled  bool
+			tooLong   bool
 		}
 		resCh := make(chan scanRes, 1)
 		go func() {
@@ -483,6 +484,9 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 			if errors.Is(sc.Err(), context.Canceled) {
 				res.canceled = true
 			}
+			if errors.Is(sc.Err(), bufio.ErrTooLong) {
+				res.tooLong = true
+			}
 			resCh <- res
 		}()
 
@@ -505,6 +509,9 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 		}
 		if res.canceled && !res.gotUsage {
 			loopErr = context.Canceled
+		} else if res.tooLong {
+			loopErr = fmt.Errorf("upstream stream event exceeds %d MiB", maxSSELine>>20)
+			log.Printf("[model-gateway] %v; stream cut", loopErr)
 		}
 		return res.usageLine
 	}
