@@ -409,3 +409,35 @@ func TestPassthroughStore_SchemaInitIsRepeatable(t *testing.T) {
 			"published port", err)
 	}
 }
+
+// As for the HTTP routes: a deleted box's late cleanup keeps what a new box of
+// the same name wrote since (#4924).
+func TestPassthroughStore_DeleteWrittenUntilKeepsALaterSave(t *testing.T) {
+	prev := time.Local
+	time.Local = time.FixedZone("test", 8*3600)
+	t.Cleanup(func() { time.Local = prev })
+	ctx := context.Background()
+	store, base := newPassthroughStoreForTest(t)
+	save := func() {
+		t.Helper()
+		if err := store.Save(ctx, aRoute(base, "tcp", "10.0.0.10")); err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+	}
+	save()
+	gone := time.Now()
+	time.Sleep(time.Millisecond) // the column keeps microseconds
+	save()
+	if err := store.DeleteWrittenUntil(ctx, base, "tcp", gone); !errors.Is(err, ErrPassthroughNotFound) {
+		t.Errorf("a route saved since: err = %v, want ErrPassthroughNotFound", err)
+	}
+	if _, err := store.GetByPortProtocol(ctx, base, "tcp"); err != nil {
+		t.Fatalf("the new box's route: %v", err)
+	}
+	if err := store.DeleteWrittenUntil(ctx, base, "tcp", time.Now()); err != nil {
+		t.Errorf("a route saved before: %v", err)
+	}
+	if _, err := store.GetByPortProtocol(ctx, base, "tcp"); !errors.Is(err, ErrPassthroughNotFound) {
+		t.Errorf("after its removal: err = %v, want ErrPassthroughNotFound", err)
+	}
+}

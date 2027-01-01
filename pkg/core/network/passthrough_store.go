@@ -48,6 +48,9 @@ type PassthroughStore interface {
 	// a deleted container's routes (#1462).
 	ListByContainer(ctx context.Context, containerName string) ([]*PassthroughRecord, error)
 	Delete(ctx context.Context, externalPort int, protocol string) error
+	// DeleteWrittenUntil is Delete for a route last written at until or
+	// before; one written since stays (ErrPassthroughNotFound) (#4924).
+	DeleteWrittenUntil(ctx context.Context, externalPort int, protocol string, until time.Time) error
 	SetActive(ctx context.Context, externalPort int, protocol string, active bool) error
 	Count(ctx context.Context, activeOnly bool) (int32, error)
 }
@@ -302,6 +305,20 @@ func (s *postgresPassthroughStore) Delete(ctx context.Context, externalPort int,
 		return ErrPassthroughNotFound
 	}
 
+	return nil
+}
+
+// DeleteWrittenUntil removes a route unless it was written after until. The
+// database checks that with the delete, however late it runs.
+func (s *postgresPassthroughStore) DeleteWrittenUntil(ctx context.Context, externalPort int, protocol string, until time.Time) error {
+	query := "DELETE FROM passthrough_routes WHERE external_port = $1 AND protocol = $2 AND updated_at <= $3"
+	result, err := s.pool.Exec(ctx, query, externalPort, protocol, until)
+	if err != nil {
+		return fmt.Errorf("failed to delete passthrough route: %w", err)
+	}
+	if result.RowsAffected() == 0 {
+		return ErrPassthroughNotFound
+	}
 	return nil
 }
 

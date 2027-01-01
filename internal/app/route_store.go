@@ -336,6 +336,20 @@ func (s *RouteStore) Delete(ctx context.Context, fullDomain string) error {
 	return nil
 }
 
+// DeleteWrittenUntil is Delete for a route last written at until or before. A
+// route saved since, for a new box of the same name, stays (ErrRouteNotFound):
+// the database checks it with the delete, however late that runs (#4924).
+func (s *RouteStore) DeleteWrittenUntil(ctx context.Context, fullDomain string, until time.Time) error {
+	result, err := s.pool.Exec(ctx, "DELETE FROM routes WHERE full_domain = $1 AND updated_at <= $2", fullDomain, until)
+	if err != nil {
+		return fmt.Errorf("failed to delete route: %w", err)
+	}
+	if result.RowsAffected() == 0 {
+		return ErrRouteNotFound
+	}
+	return nil
+}
+
 // ListByContainer returns every route whose ContainerName matches.
 // Used by the container-delete cascade so a deleted container doesn't
 // leave dangling routes in the store (which RouteSyncJob would otherwise

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/footprintai/containarium/pkg/core/container"
 )
@@ -15,7 +16,7 @@ type grantRemovals struct {
 	err    error
 }
 
-func (g *grantRemovals) seam(_ *container.CollaboratorManager, owner string) error {
+func (g *grantRemovals) seam(_ *container.CollaboratorManager, owner string, _ time.Time) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.owners = append(g.owners, owner)
@@ -42,7 +43,7 @@ func boxToDelete(t *testing.T) (*failedCreateHost, *grantRemovals) {
 // the delete cascade carries on rather than panic.
 func TestRemoveCollaboratorGrants_NoManager(t *testing.T) {
 	s := &ContainerServer{}
-	s.removeCollaboratorGrants("alice")
+	s.removeCollaboratorGrants("alice", time.Now())
 }
 
 // B2: deleting a box removes its collaborator grants, so a box later created

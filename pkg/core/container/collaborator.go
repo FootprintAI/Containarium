@@ -678,9 +678,10 @@ func (cm *CollaboratorManager) GetCollaborator(ownerUsername, collaboratorUserna
 	return cm.store.Get(context.Background(), containerName, collaboratorUsername)
 }
 
-// RemoveAllCollaborators removes all collaborators for a container
+// RemoveCollaboratorsAddedUntil removes the collaborators a deleted box had:
+// those added at until or before. Later ones are a new box's of the same name.
 // This is called when deleting a container
-func (cm *CollaboratorManager) RemoveAllCollaborators(ownerUsername string) error {
+func (cm *CollaboratorManager) RemoveCollaboratorsAddedUntil(ownerUsername string, until time.Time) error {
 	containerName := ownerUsername + "-container"
 
 	// Get all collaborators first
@@ -691,13 +692,22 @@ func (cm *CollaboratorManager) RemoveAllCollaborators(ownerUsername string) erro
 
 	// Remove jump server accounts for all collaborators
 	for _, c := range collaborators {
-		if err := DeleteJumpServerAccount(c.AccountName, true); err != nil {
+		if c.CreatedAt.After(until) {
+			continue
+		}
+		// Read again: the steps before may have taken long enough for the
+		// grant to be gone and made again for a new box.
+		cur, err := cm.store.Get(context.Background(), containerName, c.CollaboratorUsername)
+		if errors.Is(err, collaborator.ErrNotFound) || err == nil && cur.CreatedAt.After(until) {
+			continue
+		}
+		if err := deleteJumpServerAccountFn(c.AccountName, true); err != nil {
 			fmt.Printf("Warning: failed to remove jump server account %s: %v\n", c.AccountName, err)
 		}
 	}
 
-	// Remove all collaborators from database
-	_, err = cm.store.RemoveByContainer(context.Background(), containerName)
+	// Remove them from the database
+	_, err = cm.store.RemoveByContainerUntil(context.Background(), containerName, until)
 	if err != nil {
 		return fmt.Errorf("failed to remove collaborators from database: %w", err)
 	}

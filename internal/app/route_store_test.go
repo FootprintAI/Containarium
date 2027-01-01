@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -358,5 +359,44 @@ func TestRouteStore_DeleteRemovesTheRoute(t *testing.T) {
 		t.Fatalf("after deletion GetByDomain returned (%+v, %v), want ErrRouteNotFound — the "+
 			"domain would otherwise keep resolving to a container that no longer serves it",
 			got, err)
+	}
+}
+
+// A deleted box's cleanup may run after a new box of the same name has saved
+// the same domain. Only what was written before the box was gone is removed
+// (#4924). The column has no time zone, so this must hold off UTC too.
+func TestRouteStore_DeleteWrittenUntilKeepsALaterSave(t *testing.T) {
+	prev := time.Local
+	time.Local = time.FixedZone("test", 8*3600)
+	t.Cleanup(func() { time.Local = prev })
+	ctx := context.Background()
+	store, suffix := newRouteStoreForTest(t)
+	domain := "until-" + suffix + ".example.com"
+	t.Cleanup(func() { _ = store.Delete(context.Background(), domain) })
+	save := func() {
+		t.Helper()
+		if err := store.Save(ctx, &RouteRecord{
+			Subdomain: "until-" + suffix, FullDomain: domain, TargetIP: "10.0.0.10", TargetPort: 8080,
+			ContainerName: "alice-container", Active: true,
+		}); err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+	}
+
+	save()
+	gone := time.Now()
+	time.Sleep(time.Millisecond) // the column keeps microseconds
+	save()
+	if err := store.DeleteWrittenUntil(ctx, domain, gone); !errors.Is(err, ErrRouteNotFound) {
+		t.Errorf("a route saved since: err = %v, want ErrRouteNotFound", err)
+	}
+	if _, err := store.GetByDomain(ctx, domain); err != nil {
+		t.Fatalf("the new box's route: %v", err)
+	}
+	if err := store.DeleteWrittenUntil(ctx, domain, time.Now()); err != nil {
+		t.Errorf("a route saved before: %v", err)
+	}
+	if _, err := store.GetByDomain(ctx, domain); !errors.Is(err, ErrRouteNotFound) {
+		t.Errorf("after its removal: err = %v, want ErrRouteNotFound", err)
 	}
 }

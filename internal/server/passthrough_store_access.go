@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -95,7 +96,14 @@ func (s *ContainerServer) loadPassthroughStore() network.PassthroughStore {
 type passthroughSkippedDeletes struct {
 	mu       sync.Mutex
 	required bool
-	boxes    []string
+	boxes    []skippedBox
+}
+
+// skippedBox is a deleted box whose rows are removed when a store installs:
+// those written until at, for a later one is a new box's.
+type skippedBox struct {
+	name string
+	at   time.Time
 }
 
 // requirePassthroughStore marks Postgres as configured, so a delete while
@@ -116,7 +124,7 @@ func (s *ContainerServer) passthroughStoreForCascade(containerName string) netwo
 		return st
 	}
 	if s.passthroughSkipped.required {
-		s.passthroughSkipped.boxes = append(s.passthroughSkipped.boxes, containerName)
+		s.passthroughSkipped.boxes = append(s.passthroughSkipped.boxes, skippedBox{name: containerName, at: time.Now()})
 		log.Printf("[delete-cascade] passthrough store not installed yet; %q's passthrough routes are removed when it installs", containerName)
 	}
 	return nil
@@ -132,14 +140,15 @@ func (s *ContainerServer) passthroughStoreForCascade(containerName string) netwo
 func (s *ContainerServer) installPassthroughStore(ctx context.Context, st network.PassthroughStore) (replayed, failed int) {
 	s.passthroughSkipped.mu.Lock()
 	s.passthroughStore.Store(st)
-	var skipped []string
+	var skipped []skippedBox
 	if st != nil {
 		skipped, s.passthroughSkipped.boxes = s.passthroughSkipped.boxes, nil
 	}
 	s.passthroughSkipped.mu.Unlock()
-	for _, name := range skipped {
+	for _, b := range skipped {
+		name := b.name
 		replayed++
-		if err := removePassthroughRoutes(ctx, st, name); err != nil {
+		if err := removePassthroughRoutes(ctx, st, name, b.at); err != nil {
 			failed++
 			log.Printf("Warning: passthrough replay for deleted box %q failed: %v; its passthrough rows remain in Postgres and will be reconciled back into host rules by the sync job", name, err)
 		}
@@ -148,24 +157,24 @@ func (s *ContainerServer) installPassthroughStore(ctx context.Context, st networ
 }
 
 // cascadePassthroughRoutes deletes every passthrough route containerName
-// owns; the sync job reaps the host rules. Best-effort, like the rest of the
+// owns and that was written until at; the sync job reaps the host rules. Best-effort, like the rest of the
 // delete cascade.
-func cascadePassthroughRoutes(ctx context.Context, pt network.PassthroughStore, containerName string) {
-	if err := removePassthroughRoutes(ctx, pt, containerName); err != nil {
+func cascadePassthroughRoutes(ctx context.Context, pt network.PassthroughStore, containerName string, at time.Time) {
+	if err := removePassthroughRoutes(ctx, pt, containerName, at); err != nil {
 		log.Printf("[delete-cascade] passthrough routes for %q: %v", containerName, err)
 	}
 }
 
 // removePassthroughRoutes deletes every route containerName owns, carrying on
 // past a failed delete, and returns the failures joined (nil when all gone).
-func removePassthroughRoutes(ctx context.Context, pt network.PassthroughStore, containerName string) error {
+func removePassthroughRoutes(ctx context.Context, pt network.PassthroughStore, containerName string, at time.Time) error {
 	routes, err := pt.ListByContainer(ctx, containerName)
 	if err != nil {
 		return fmt.Errorf("list passthrough routes: %w", err)
 	}
 	var errs []error
 	for _, r := range routes {
-		if err := pt.Delete(ctx, r.ExternalPort, r.Protocol); err != nil {
+		if err := pt.DeleteWrittenUntil(ctx, r.ExternalPort, r.Protocol, at); err != nil {
 			errs = append(errs, fmt.Errorf("delete passthrough route %d/%q: %w", r.ExternalPort, r.Protocol, err))
 			continue
 		}

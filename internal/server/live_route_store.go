@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"sync/atomic"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -75,6 +76,14 @@ func (l *liveRouteStore) Delete(ctx context.Context, fullDomain string) error {
 		return err
 	}
 	return st.Delete(ctx, fullDomain)
+}
+
+func (l *liveRouteStore) DeleteWrittenUntil(ctx context.Context, fullDomain string, until time.Time) error {
+	st, err := l.current()
+	if err != nil {
+		return err
+	}
+	return st.DeleteWrittenUntil(ctx, fullDomain, until)
 }
 
 // List implements app.RouteLister for the pentest and ZAP target collectors

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/footprintai/containarium/internal/cloud"
 	"github.com/footprintai/containarium/pkg/core/container"
@@ -136,7 +137,7 @@ func TestCloudActuator_ErrorsQuoteTheBoxName(t *testing.T) {
 
 type failingDeletePassthroughStore struct{ *fakePassthroughStore }
 
-func (failingDeletePassthroughStore) Delete(context.Context, int, string) error {
+func (failingDeletePassthroughStore) DeleteWrittenUntil(context.Context, int, string, time.Time) error {
 	return errors.New("store unavailable")
 }
 
@@ -149,7 +150,7 @@ func TestRemovePassthroughRoutes_QuotesTheProtocolLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := removePassthroughRoutes(context.Background(), failingDeletePassthroughStore{store}, "alice-container")
+	err := removePassthroughRoutes(context.Background(), failingDeletePassthroughStore{store}, "alice-container", time.Now())
 
 	requireCleanLine(t, err, "delete passthrough route")
 }

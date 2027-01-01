@@ -25,6 +25,8 @@ func (f *fakeRouteLister) ListByContainer(ctx context.Context, name string) ([]*
 
 func (f *fakeRouteLister) Delete(ctx context.Context, fullDomain string) error { return nil }
 
+func (f *fakeRouteLister) DeleteWrittenUntil(context.Context, string, time.Time) error { return nil }
+
 func (f *fakeRouteLister) Save(ctx context.Context, r *app.RouteRecord) error { return nil }
 
 func listenLocal(t *testing.T) (net.Listener, int) {

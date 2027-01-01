@@ -28,7 +28,7 @@ type scriptedPassthroughStore struct {
 
 	// onList runs before ListByContainer; a non-nil error fails the call.
 	onList func(name string) error
-	// deleteErr fails Delete for rows owned by these boxes.
+	// deleteErr fails DeleteWrittenUntil for rows owned by these boxes.
 	deleteErr map[int]error
 }
 
@@ -41,11 +41,11 @@ func (s *scriptedPassthroughStore) ListByContainer(ctx context.Context, name str
 	return s.PassthroughStore.ListByContainer(ctx, name)
 }
 
-func (s *scriptedPassthroughStore) Delete(ctx context.Context, port int, protocol string) error {
+func (s *scriptedPassthroughStore) DeleteWrittenUntil(ctx context.Context, port int, protocol string, until time.Time) error {
 	if err := s.deleteErr[port]; err != nil {
 		return err
 	}
-	return s.PassthroughStore.Delete(ctx, port, protocol)
+	return s.PassthroughStore.DeleteWrittenUntil(ctx, port, protocol, until)
 }
 
 func captureReplayLog(t *testing.T) func() string {

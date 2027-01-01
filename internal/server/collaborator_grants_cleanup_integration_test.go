@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/footprintai/containarium/internal/collaborator"
 	"github.com/footprintai/containarium/pkg/core/container"
@@ -102,4 +103,25 @@ func TestDeleteContainer_PendingStoreReplaysRowRemovalInPostgres(t *testing.T) {
 	cm := container.NewCollaboratorManager(h.s.GetManager(), st)
 	h.s.SetCollaboratorManager(cm)
 	wantNoInheritedGrants(t, cm, st)
+}
+
+// A cleanup that runs late removes the deleted box's grants, and not one made
+// since for a new box of the same name (#4924).
+func TestRemoveCollaboratorGrants_KeepsALaterGrantInPostgres(t *testing.T) {
+	st := realGrantStore(t)
+	s := newFailedCreateHost(t, true).s
+	s.SetCollaboratorManager(container.NewCollaboratorManager(s.GetManager(), st))
+	gone := time.Now()
+	time.Sleep(time.Millisecond) // the column keeps microseconds
+	grantBob(t, st)
+
+	s.removeCollaboratorGrants("alice", gone)
+	rows, err := st.List(context.Background(), aliceBox)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("grants after the late cleanup: %d (%v), want the new box's", len(rows), err)
+	}
+	s.removeCollaboratorGrants("alice", time.Now())
+	if rows, err = st.List(context.Background(), aliceBox); err != nil || len(rows) != 0 {
+		t.Errorf("grants after the next: %d (%v), want none", len(rows), err)
+	}
 }

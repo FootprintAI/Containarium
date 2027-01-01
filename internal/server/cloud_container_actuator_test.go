@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/footprintai/containarium/internal/app"
 	"github.com/footprintai/containarium/internal/cloud"
@@ -18,6 +19,9 @@ func (r *recordingRoutes) ListByContainer(context.Context, string) ([]*app.Route
 	return nil, nil
 }
 func (r *recordingRoutes) Delete(context.Context, string) error { return nil }
+func (r *recordingRoutes) DeleteWrittenUntil(context.Context, string, time.Time) error {
+	return nil
+}
 func (r *recordingRoutes) Save(_ context.Context, rec *app.RouteRecord) error {
 	r.saved = append(r.saved, rec)
 	return nil

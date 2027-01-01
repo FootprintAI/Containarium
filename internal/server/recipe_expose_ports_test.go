@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/footprintai/containarium/internal/safecast"
 	"github.com/footprintai/containarium/pkg/core/container"
@@ -46,6 +47,7 @@ func passthroughKey(port int, protocol string) string {
 
 func (f *fakePassthroughStore) Save(_ context.Context, route *network.PassthroughRecord) error {
 	cp := *route
+	cp.UpdatedAt = time.Now()
 	f.byKey[passthroughKey(route.ExternalPort, route.Protocol)] = &cp
 	return nil
 }
@@ -79,6 +81,13 @@ func (f *fakePassthroughStore) ListByContainer(_ context.Context, containerName 
 func (f *fakePassthroughStore) Delete(_ context.Context, externalPort int, protocol string) error {
 	delete(f.byKey, passthroughKey(externalPort, protocol))
 	return nil
+}
+
+func (f *fakePassthroughStore) DeleteWrittenUntil(ctx context.Context, externalPort int, protocol string, until time.Time) error {
+	if r, ok := f.byKey[passthroughKey(externalPort, protocol)]; !ok || r.UpdatedAt.After(until) {
+		return network.ErrPassthroughNotFound
+	}
+	return f.Delete(ctx, externalPort, protocol)
 }
 
 func (f *fakePassthroughStore) SetActive(_ context.Context, externalPort int, protocol string, active bool) error {
