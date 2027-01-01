@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"time"
 
 	"github.com/footprintai/containarium/internal/app"
 )
@@ -18,7 +17,8 @@ import (
 type routeLister interface {
 	ListByContainer(ctx context.Context, containerName string) ([]*app.RouteRecord, error)
 	Delete(ctx context.Context, fullDomain string) error
-	// DeleteWrittenUntil removes the route unless it was saved after until.
-	DeleteWrittenUntil(ctx context.Context, fullDomain string, until time.Time) error
+	// DeleteUnlessSavedAgain removes a route as ListByContainer returned it,
+	// unless it was saved again since.
+	DeleteUnlessSavedAgain(ctx context.Context, listed *app.RouteRecord) error
 	Save(ctx context.Context, route *app.RouteRecord) error
 }

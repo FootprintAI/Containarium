@@ -5,7 +5,6 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/footprintai/containarium/internal/app"
 	"github.com/footprintai/containarium/internal/events"
@@ -152,7 +151,7 @@ func (recordingRouteStore) ListByContainer(_ context.Context, _ string) ([]*app.
 	return []*app.RouteRecord{{FullDomain: "alice.example.test", TargetIP: "10.0.0.5", TargetPort: 8080}}, nil
 }
 func (recordingRouteStore) Delete(context.Context, string) error { return nil }
-func (recordingRouteStore) DeleteWrittenUntil(context.Context, string, time.Time) error {
+func (recordingRouteStore) DeleteUnlessSavedAgain(context.Context, *app.RouteRecord) error {
 	return nil
 }
 func (recordingRouteStore) Save(context.Context, *app.RouteRecord) error { return nil }

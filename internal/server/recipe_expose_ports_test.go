@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/footprintai/containarium/internal/safecast"
 	"github.com/footprintai/containarium/pkg/core/container"
@@ -35,6 +34,7 @@ func (f *fakeGetOnlyIncusBackend) GetContainer(name string) (*incus.ContainerInf
 // that don't want a real Postgres round trip.
 type fakePassthroughStore struct {
 	byKey map[string]*network.PassthroughRecord // "port/protocol" -> record
+	saves int
 }
 
 func newFakePassthroughStore() *fakePassthroughStore {
@@ -47,7 +47,8 @@ func passthroughKey(port int, protocol string) string {
 
 func (f *fakePassthroughStore) Save(_ context.Context, route *network.PassthroughRecord) error {
 	cp := *route
-	cp.UpdatedAt = time.Now()
+	f.saves++
+	cp.SaveID = fmt.Sprint(f.saves)
 	f.byKey[passthroughKey(route.ExternalPort, route.Protocol)] = &cp
 	return nil
 }
@@ -83,11 +84,11 @@ func (f *fakePassthroughStore) Delete(_ context.Context, externalPort int, proto
 	return nil
 }
 
-func (f *fakePassthroughStore) DeleteWrittenUntil(ctx context.Context, externalPort int, protocol string, until time.Time) error {
-	if r, ok := f.byKey[passthroughKey(externalPort, protocol)]; !ok || r.UpdatedAt.After(until) {
+func (f *fakePassthroughStore) DeleteUnlessSavedAgain(ctx context.Context, listed *network.PassthroughRecord) error {
+	if r, ok := f.byKey[passthroughKey(listed.ExternalPort, listed.Protocol)]; !ok || r.SaveID != listed.SaveID {
 		return network.ErrPassthroughNotFound
 	}
-	return f.Delete(ctx, externalPort, protocol)
+	return f.Delete(ctx, listed.ExternalPort, listed.Protocol)
 }
 
 func (f *fakePassthroughStore) SetActive(_ context.Context, externalPort int, protocol string, active bool) error {

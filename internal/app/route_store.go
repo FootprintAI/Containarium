@@ -44,6 +44,8 @@ type RouteRecord struct {
 	CreatedBy     string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	// SaveID changes with every Save. Set by ListByContainer only.
+	SaveID string
 }
 
 // RouteStore handles persistent storage of routes using PostgreSQL
@@ -115,9 +117,9 @@ func (s *RouteStore) initSchema(ctx context.Context) error {
 			updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 		);
 
-		-- updated_at has no time zone; this is when the route was saved, as
-		-- an instant, and NULL if a version without the column saved it.
-		ALTER TABLE routes ADD COLUMN IF NOT EXISTS saved_at TIMESTAMPTZ;
+		-- A new value on every save: it tells whether a row was saved again
+		-- since it was read.
+		ALTER TABLE routes ADD COLUMN IF NOT EXISTS save_id UUID NOT NULL DEFAULT gen_random_uuid();
 
 		CREATE INDEX IF NOT EXISTS idx_routes_subdomain ON routes(subdomain);
 		CREATE INDEX IF NOT EXISTS idx_routes_active ON routes(active);
@@ -186,8 +188,8 @@ func (s *RouteStore) Save(ctx context.Context, route *RouteRecord) error {
 
 	query := `
 		INSERT INTO routes (subdomain, full_domain, target_ip, target_port, protocol,
-			container_name, app_id, description, active, created_by, created_at, updated_at, saved_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			container_name, app_id, description, active, created_by, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (full_domain) DO UPDATE SET
 			subdomain = EXCLUDED.subdomain,
 			target_ip = EXCLUDED.target_ip,
@@ -199,7 +201,7 @@ func (s *RouteStore) Save(ctx context.Context, route *RouteRecord) error {
 			active = EXCLUDED.active,
 			created_by = COALESCE(NULLIF(routes.created_by, ''), EXCLUDED.created_by),
 			updated_at = EXCLUDED.updated_at,
-			saved_at = EXCLUDED.saved_at
+			save_id = gen_random_uuid()
 		RETURNING id
 	`
 
@@ -215,7 +217,6 @@ func (s *RouteStore) Save(ctx context.Context, route *RouteRecord) error {
 		route.Active,
 		route.CreatedBy,
 		route.CreatedAt,
-		route.UpdatedAt,
 		route.UpdatedAt,
 	).Scan(&route.ID)
 	if err != nil {
@@ -342,11 +343,11 @@ func (s *RouteStore) Delete(ctx context.Context, fullDomain string) error {
 	return nil
 }
 
-// DeleteWrittenUntil is Delete for a route last saved at until or before. A
-// route saved since, for a new box of the same name, stays (ErrRouteNotFound):
-// the database checks it with the delete, however late that runs (#4924).
-func (s *RouteStore) DeleteWrittenUntil(ctx context.Context, fullDomain string, until time.Time) error {
-	result, err := s.pool.Exec(ctx, "DELETE FROM routes WHERE full_domain = $1 AND (saved_at IS NULL OR saved_at <= $2)", fullDomain, until)
+// DeleteUnlessSavedAgain is Delete for a route as ListByContainer returned it.
+// One saved again since, for a new box of the same name, stays
+// (ErrRouteNotFound): the database checks it, however late this runs (#4924).
+func (s *RouteStore) DeleteUnlessSavedAgain(ctx context.Context, listed *RouteRecord) error {
+	result, err := s.pool.Exec(ctx, "DELETE FROM routes WHERE full_domain = $1 AND save_id = $2", listed.FullDomain, listed.SaveID)
 	if err != nil {
 		return fmt.Errorf("failed to delete route: %w", err)
 	}
@@ -365,7 +366,7 @@ func (s *RouteStore) ListByContainer(ctx context.Context, containerName string) 
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, subdomain, full_domain, target_ip, target_port, protocol,
 			COALESCE(container_name, ''), app_id, COALESCE(description, ''), active,
-			created_by, created_at, updated_at
+			created_by, created_at, updated_at, save_id
 		FROM routes
 		WHERE container_name = $1
 		ORDER BY created_at ASC
@@ -392,6 +393,7 @@ func (s *RouteStore) ListByContainer(ctx context.Context, containerName string) 
 			&route.CreatedBy,
 			&route.CreatedAt,
 			&route.UpdatedAt,
+			&route.SaveID,
 		); err != nil {
 			return nil, fmt.Errorf("scan route: %w", err)
 		}

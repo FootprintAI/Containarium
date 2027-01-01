@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -410,71 +411,50 @@ func TestPassthroughStore_SchemaInitIsRepeatable(t *testing.T) {
 	}
 }
 
-// As for the HTTP routes: a deleted box's late cleanup keeps what a new box of
-// the same name wrote since (#4924).
-func TestPassthroughStore_DeleteWrittenUntilKeepsALaterSave(t *testing.T) {
-	prev := time.Local
-	time.Local = time.FixedZone("test", 8*3600)
-	t.Cleanup(func() { time.Local = prev })
+// The cleanup of a deleted box removes the routes it read, whatever their date,
+// and not one that was saved again since, for a new box of the name (#4924).
+func TestPassthroughStore_DeleteUnlessSavedAgain(t *testing.T) {
 	ctx := context.Background()
 	store, base := newPassthroughStoreForTest(t)
-	save := func() {
-		t.Helper()
-		if err := store.Save(ctx, aRoute(base, "tcp", "10.0.0.10")); err != nil {
-			t.Fatalf("Save: %v", err)
-		}
-	}
-	save()
-	gone := time.Now()
-	time.Sleep(time.Millisecond) // the column keeps microseconds
-	save()
-	if err := store.DeleteWrittenUntil(ctx, base, "tcp", gone); !errors.Is(err, ErrPassthroughNotFound) {
-		t.Errorf("a route saved since: err = %v, want ErrPassthroughNotFound", err)
-	}
-	if _, err := store.GetByPortProtocol(ctx, base, "tcp"); err != nil {
-		t.Fatalf("the new box's route: %v", err)
-	}
-	if err := store.DeleteWrittenUntil(ctx, base, "tcp", time.Now()); err != nil {
-		t.Errorf("a route saved before: %v", err)
-	}
-	if _, err := store.GetByPortProtocol(ctx, base, "tcp"); !errors.Is(err, ErrPassthroughNotFound) {
-		t.Errorf("after its removal: err = %v, want ErrPassthroughNotFound", err)
-	}
-}
-
-// What was saved first is told by the instant, whatever time zone the daemon is
-// in or was in then; a route saved by a version without that column is old.
-func TestPassthroughStore_DeleteWrittenUntilInAnotherTimeZone(t *testing.T) {
-	prev := time.Local
-	t.Cleanup(func() { time.Local = prev })
-	ctx := context.Background()
-	store, base := newPassthroughStoreForTest(t)
-	for name, hours := range map[string][2]int{"moved back": {8, 0}, "moved on": {0, 8}} {
-		savedIn, deletedIn := time.FixedZone("saved", hours[0]*3600), time.FixedZone("deleted", hours[1]*3600)
-		save := func() {
-			t.Helper()
-			time.Local = savedIn
-			if err := store.Save(ctx, aRoute(base, "tcp", "10.0.0.10")); err != nil {
-				t.Fatalf("Save: %v", err)
+	box := fmt.Sprintf("again-%d", base)
+	for name, tc := range map[string]struct {
+		dated       time.Duration
+		again, kept bool
+	}{
+		"saved before":                         {},
+		"saved with a date in the future":      {dated: time.Hour},
+		"saved with a date some seconds ahead": {dated: 3 * time.Second},
+		"saved again":                          {again: true, kept: true},
+		"saved again with an older date":       {dated: time.Hour, again: true, kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			save := func() {
+				t.Helper()
+				if err := store.Save(ctx, &PassthroughRecord{ExternalPort: base, Protocol: "tcp", TargetIP: "10.0.0.10", TargetPort: 80, ContainerName: box, Active: true}); err != nil {
+					t.Fatalf("Save: %v", err)
+				}
 			}
-			time.Local = deletedIn
-		}
-		gone := time.Now()
-		time.Sleep(time.Millisecond) // the column keeps microseconds
-		save()
-		if err := store.DeleteWrittenUntil(ctx, base, "tcp", gone.In(deletedIn)); !errors.Is(err, ErrPassthroughNotFound) {
-			t.Errorf("%s: a route saved since: err = %v, want ErrPassthroughNotFound", name, err)
-		}
-		save()
-		if err := store.DeleteWrittenUntil(ctx, base, "tcp", time.Now()); err != nil {
-			t.Errorf("%s: a route saved before: %v", name, err)
-		}
-		save()
-		if _, err := store.(*postgresPassthroughStore).pool.Exec(ctx, "UPDATE passthrough_routes SET saved_at = NULL WHERE external_port = $1", base); err != nil {
-			t.Fatal(err)
-		}
-		if err := store.DeleteWrittenUntil(ctx, base, "tcp", gone); err != nil {
-			t.Errorf("%s: a route saved by an older version: %v", name, err)
-		}
+			save()
+			if _, err := store.(*postgresPassthroughStore).pool.Exec(ctx, "UPDATE passthrough_routes SET updated_at = updated_at + $2 WHERE external_port = $1", base, tc.dated); err != nil {
+				t.Fatal(err)
+			}
+			listed, err := store.ListByContainer(ctx, box)
+			if err != nil || len(listed) != 1 {
+				t.Fatalf("listed %d (%v), want 1", len(listed), err)
+			}
+			// Switching it on or off does not make it another one.
+			if err := store.SetActive(ctx, base, "tcp", false); err != nil {
+				t.Fatal(err)
+			}
+			if tc.again {
+				save()
+			}
+			if err := store.DeleteUnlessSavedAgain(ctx, listed[0]); errors.Is(err, ErrPassthroughNotFound) != tc.kept || (err != nil) != tc.kept {
+				t.Errorf("delete: %v, want it kept: %v", err, tc.kept)
+			}
+			if _, err := store.GetByPortProtocol(ctx, base, "tcp"); (err == nil) != tc.kept {
+				t.Errorf("after it: %v, want it kept: %v", err, tc.kept)
+			}
+		})
 	}
 }

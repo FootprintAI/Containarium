@@ -91,16 +91,34 @@ var accountRemovalWait = 30 * time.Second
 // waitAccountRemoved waits until no removal that runs now would take away what
 // the caller is about to write to the user's host account.
 func (s *ContainerServer) waitAccountRemoved(ctx context.Context, username string) error {
-	limit := time.NewTimer(accountRemovalWait)
+	if !s.accountRemovals.underWay(username).endWithin(ctx, accountRemovalWait) {
+		return status.Errorf(codes.Unavailable, "the host account of user %q's deleted box is still being removed; try again", username)
+	}
+	return nil
+}
+
+// waitOldRoutesListed holds back a route or port saved for a container until
+// the cleanup of a deleted box of that name has read which ones were that
+// box's, so that it does not take this one for an old one (#4924).
+func (s *ContainerServer) waitOldRoutesListed(ctx context.Context, containerName string) error {
+	if !s.routeListings.underWay(containerName).endWithin(ctx, accountRemovalWait) {
+		return status.Errorf(codes.Unavailable, "the cleanup after deleting the previous box %q has not read its old routes yet, and none can be added until it has; try again", containerName)
+	}
+	return nil
+}
+
+// endWithin reports whether those removals end before ctx and limit do.
+func (r removalsUnderWay) endWithin(ctx context.Context, d time.Duration) bool {
+	limit := time.NewTimer(d)
 	defer limit.Stop()
-	for _, ended := range s.accountRemovals.underWay(username).ended {
+	for _, ended := range r.ended {
 		select {
 		case <-ended:
 			continue
 		case <-ctx.Done():
 		case <-limit.C:
 		}
-		return status.Errorf(codes.Unavailable, "the host account of user %q's deleted box is still being removed; try again", username)
+		return false
 	}
-	return nil
+	return true
 }

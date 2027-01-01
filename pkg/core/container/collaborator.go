@@ -78,7 +78,7 @@ func (cm *CollaboratorManager) SetOldGrants(removing func(ownerUsername string) 
 
 // ErrOldGrants refuses an add while a deleted box's collaborators are being
 // removed: the add's would go with them.
-var ErrOldGrants = errors.New("the collaborators of the owner's deleted box are still being removed, try again")
+var ErrOldGrants = errors.New("the cleanup after deleting the owner's previous box is still removing its collaborators, and none can be added until it has ended; try again")
 
 func (cm *CollaboratorManager) removingOldGrants(ownerUsername string) bool {
 	return cm.oldGrants != nil && cm.oldGrants(ownerUsername)

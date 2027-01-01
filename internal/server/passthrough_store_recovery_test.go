@@ -364,7 +364,7 @@ func TestPassthroughRecovery_StartupInstall(t *testing.T) {
 	if f.r.pending() {
 		t.Error("passthrough family pending after a startup install")
 	}
-	if st, err := g.network.currentPassthroughStore(); err != nil || st != durable.store {
+	if st, err := g.network.currentPassthroughStore(); err != nil || !isGated(st, durable.store) {
 		t.Errorf("network passthrough store = %v, %v; want the installed store", st, err)
 	}
 	if got := g.containers.loadPassthroughStore(); got != durable.store {
@@ -413,4 +413,10 @@ func TestPassthroughRecovery_NoPostgresConfiguredKeepsLegacyPath(t *testing.T) {
 	if got := rules.recorded(); len(got) != 1 || got[0] != "AddRoute" {
 		t.Errorf("host rule calls = %v, want one AddRoute", got)
 	}
+}
+
+// isGated reports whether st is inner as the route RPCs get it.
+func isGated(st, inner network.PassthroughStore) bool {
+	g, ok := st.(gatedPassthroughStore)
+	return ok && g.PassthroughStore == inner && g.beforeSave != nil
 }

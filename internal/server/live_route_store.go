@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"sync/atomic"
-	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -32,6 +31,9 @@ var errRouteStoreNotInstalled = status.Error(codes.Unavailable,
 // compiled into the client binary.
 type liveRouteStore struct {
 	cur atomic.Pointer[app.RouteStore]
+	// beforeSave, when non-nil, holds back or refuses a save for a container:
+	// see ContainerServer.waitOldRoutesListed. Set before serving.
+	beforeSave func(ctx context.Context, containerName string) error
 }
 
 var (
@@ -67,6 +69,11 @@ func (l *liveRouteStore) Save(ctx context.Context, route *app.RouteRecord) error
 	if err != nil {
 		return err
 	}
+	if l.beforeSave != nil {
+		if err := l.beforeSave(ctx, route.ContainerName); err != nil {
+			return err
+		}
+	}
 	return st.Save(ctx, route)
 }
 
@@ -78,12 +85,12 @@ func (l *liveRouteStore) Delete(ctx context.Context, fullDomain string) error {
 	return st.Delete(ctx, fullDomain)
 }
 
-func (l *liveRouteStore) DeleteWrittenUntil(ctx context.Context, fullDomain string, until time.Time) error {
+func (l *liveRouteStore) DeleteUnlessSavedAgain(ctx context.Context, listed *app.RouteRecord) error {
 	st, err := l.current()
 	if err != nil {
 		return err
 	}
-	return st.DeleteWrittenUntil(ctx, fullDomain, until)
+	return st.DeleteUnlessSavedAgain(ctx, listed)
 }
 
 // List implements app.RouteLister for the pentest and ZAP target collectors

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/footprintai/containarium/internal/app"
 	"github.com/footprintai/containarium/internal/events"
@@ -76,7 +75,7 @@ func (m *memoryRouteStore) ListByContainer(ctx context.Context, name string) ([]
 }
 
 func (m *memoryRouteStore) Delete(ctx context.Context, fullDomain string) error { return nil }
-func (m *memoryRouteStore) DeleteWrittenUntil(context.Context, string, time.Time) error {
+func (m *memoryRouteStore) DeleteUnlessSavedAgain(context.Context, *app.RouteRecord) error {
 	return nil
 }
 func (m *memoryRouteStore) Save(ctx context.Context, route *app.RouteRecord) error {

@@ -22,6 +22,7 @@ import (
 	"github.com/footprintai/containarium/internal/events"
 	"github.com/footprintai/containarium/pkg/core/container"
 	"github.com/footprintai/containarium/pkg/core/incus/incustest"
+	"github.com/footprintai/containarium/pkg/core/network"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -323,43 +324,44 @@ func TestEndClaim_ClearsAFailureRecordedMeanwhile(t *testing.T) {
 	}
 }
 
-// datedRoutes is a route store that dates its rows as the real one does and can
-// hold the list, or the delete of a row, before it is carried out.
-type datedRoutes struct {
+// heldRoutes is a route store that can hold the list, or the delete of a row,
+// before it is carried out. rows is the SaveID of each route.
+type heldRoutes struct {
 	routeLister
 	mu     sync.Mutex
-	rows   map[string]time.Time
+	rows   map[string]string
 	inList bool
+	once   sync.Once
 	held   chan struct{} // closed when a call is held
 	resume chan struct{}
 }
 
-func (d *datedRoutes) hold(inList bool) {
+func (d *heldRoutes) hold(inList bool) {
 	if d.inList == inList {
-		close(d.held)
+		d.once.Do(func() { close(d.held) })
 		<-d.resume
 	}
 }
 
-func (d *datedRoutes) ListByContainer(context.Context, string) ([]*app.RouteRecord, error) {
+func (d *heldRoutes) ListByContainer(context.Context, string) ([]*app.RouteRecord, error) {
 	d.hold(true)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	var out []*app.RouteRecord
-	for name := range d.rows {
-		out = append(out, &app.RouteRecord{FullDomain: name, ContainerName: aliceBox})
+	for name, saveID := range d.rows {
+		out = append(out, &app.RouteRecord{FullDomain: name, ContainerName: aliceBox, SaveID: saveID})
 	}
 	return out, nil
 }
 
-func (d *datedRoutes) DeleteWrittenUntil(_ context.Context, name string, until time.Time) error {
+func (d *heldRoutes) DeleteUnlessSavedAgain(_ context.Context, r *app.RouteRecord) error {
 	d.hold(false)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.rows[name].After(until) {
+	if d.rows[r.FullDomain] != r.SaveID {
 		return app.ErrRouteNotFound
 	}
-	delete(d.rows, name)
+	delete(d.rows, r.FullDomain)
 	return nil
 }
 
@@ -388,8 +390,7 @@ func lateCleanup(t *testing.T, inList bool) {
 	h := newFailedCreateHost(t, false)
 	h.creates = 1 // the next one succeeds
 	h.instances[aliceBox] = true
-	old := time.Now()
-	routes := &datedRoutes{rows: map[string]time.Time{"app.example.test": old}, inList: inList, held: make(chan struct{}), resume: make(chan struct{})}
+	routes := &heldRoutes{rows: map[string]string{"app.example.test": "old", "old.example.test": "old"}, inList: inList, held: make(chan struct{}), resume: make(chan struct{})}
 	h.s.routeStore = routes
 	ports := &lockedPassthroughStore{inner: newFakePassthroughStore()}
 	seedBox(t, ports, aliceBox, 7000)
@@ -412,12 +413,24 @@ func lateCleanup(t *testing.T, inList bool) {
 	if _, err := h.s.CreateContainer(asyncCreateCtx(ctx), &pb.CreateContainerRequest{Username: "alice"}); err != nil {
 		t.Fatalf("new create: %v", err)
 	}
-	created := time.Now()
-	routes.mu.Lock()
-	routes.rows["app.example.test"] = created
-	routes.mu.Unlock()
-	seedBox(t, ports, aliceBox, 7000)
-	seedBox(t, ports, aliceBox, 7001)
+	// The new box's route and ports are saved once the old ones are read.
+	newPorts := gatedPassthroughStore{PassthroughStore: ports, beforeSave: h.s.waitOldRoutesListed}
+	save := func() {
+		if err := h.s.waitOldRoutesListed(ctx, aliceBox); err != nil {
+			t.Errorf("saving a route: %v", err)
+		}
+		routes.mu.Lock()
+		routes.rows["app.example.test"] = "new"
+		routes.mu.Unlock()
+		for _, port := range []int{7000, 7001} {
+			if err := newPorts.Save(ctx, &network.PassthroughRecord{ExternalPort: port, Protocol: "tcp", ContainerName: aliceBox}); err != nil {
+				t.Errorf("saving port %d: %v", port, err)
+			}
+		}
+	}
+	if !inList {
+		save()
+	}
 
 	// A key for the new box is not written to the account being removed.
 	prevWait := accountRemovalWait
@@ -429,14 +442,34 @@ func lateCleanup(t *testing.T, inList bool) {
 	if err := h.s.waitAccountRemoved(ctx, "bob"); err != nil {
 		t.Errorf("another user's account: %v", err)
 	}
+	if inList {
+		if err := newPorts.Save(ctx, &network.PassthroughRecord{ExternalPort: 7000, Protocol: "tcp", ContainerName: aliceBox}); status.Code(err) != codes.Unavailable {
+			t.Errorf("saving a port before the old ones are read: %v, want Unavailable", err)
+		}
+		if err := h.s.waitOldRoutesListed(ctx, "bob-container"); err != nil {
+			t.Errorf("another box's route: %v", err)
+		}
+	}
+	accountRemovalWait = prevWait
 
 	close(remove)
 	within(t, made, "the new box's account")
 	// Beside the hanging route store too, so that nobody keeps access by it.
 	within(t, grants, "the grants' removal, beside a route store that hangs")
-	close(routes.resume)
+	if inList {
+		// It waits, and goes on as soon as they are read.
+		saved := make(chan struct{})
+		go func() { save(); close(saved) }()
+		close(routes.resume)
+		within(t, saved, "the new box's routes")
+	} else {
+		close(routes.resume)
+	}
 	if err := <-done; err != nil {
 		t.Fatalf("delete: %v", err)
+	}
+	if _, left := routes.rows["old.example.test"]; left {
+		t.Error("the old box's route was left")
 	}
 	if _, kept := routes.rows["app.example.test"]; !kept {
 		t.Error("the new box's route was removed")
@@ -621,17 +654,18 @@ func TestCascadeContainerCleanup_LeavesTheGrants(t *testing.T) {
 	}
 }
 
-// The port store comes after the old box was deleted and a new one has a port.
-func TestInstallPassthroughStore_LeavesTheNewBoxsPort(t *testing.T) {
+// What the install of the port store finds of a box deleted before is removed.
+func TestInstallPassthroughStore_RemovesEveryOldPort(t *testing.T) {
 	s := newFailedCreateHost(t, false).s
 	s.requirePassthroughStore()
 	ports := &lockedPassthroughStore{inner: newFakePassthroughStore()}
 	seedBox(t, ports, aliceBox, 7000)
 	s.cascadeContainerCleanup(context.Background(), aliceBox, "alice")
-	time.Sleep(time.Millisecond)
-	seedBox(t, ports, aliceBox, 7001)
+	if err := s.waitOldRoutesListed(context.Background(), aliceBox); err != nil {
+		t.Errorf("after the cleanup: %v", err)
+	}
 	s.SetPassthroughCleanupDep(ports)
-	if hasRow(ports, 7000) || !hasRow(ports, 7001) {
-		t.Errorf("old port kept: %v, new port kept: %v; want only the new one", hasRow(ports, 7000), hasRow(ports, 7001))
+	if hasRow(ports, 7000) {
+		t.Error("the old box's port was left")
 	}
 }

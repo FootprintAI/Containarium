@@ -34,6 +34,8 @@ type PassthroughRecord struct {
 	CreatedBy     string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	// SaveID changes with every Save. Set by ListByContainer only.
+	SaveID string
 }
 
 // PassthroughStore abstracts persistence of passthrough routes. The production
@@ -48,9 +50,9 @@ type PassthroughStore interface {
 	// a deleted container's routes (#1462).
 	ListByContainer(ctx context.Context, containerName string) ([]*PassthroughRecord, error)
 	Delete(ctx context.Context, externalPort int, protocol string) error
-	// DeleteWrittenUntil is Delete for a route last saved at until or
-	// before; one saved since stays (ErrPassthroughNotFound) (#4924).
-	DeleteWrittenUntil(ctx context.Context, externalPort int, protocol string, until time.Time) error
+	// DeleteUnlessSavedAgain is Delete for a route as ListByContainer returned
+	// it; one saved again since stays (ErrPassthroughNotFound) (#4924).
+	DeleteUnlessSavedAgain(ctx context.Context, listed *PassthroughRecord) error
 	SetActive(ctx context.Context, externalPort int, protocol string, active bool) error
 	Count(ctx context.Context, activeOnly bool) (int32, error)
 }
@@ -92,9 +94,9 @@ func (s *postgresPassthroughStore) initSchema(ctx context.Context) error {
 			UNIQUE (external_port, protocol)
 		);
 
-		-- updated_at has no time zone; this is when the route was saved, as
-		-- an instant, and NULL if a version without the column saved it.
-		ALTER TABLE passthrough_routes ADD COLUMN IF NOT EXISTS saved_at TIMESTAMPTZ;
+		-- A new value on every save: it tells whether a row was saved again
+		-- since it was read.
+		ALTER TABLE passthrough_routes ADD COLUMN IF NOT EXISTS save_id UUID NOT NULL DEFAULT gen_random_uuid();
 
 		CREATE INDEX IF NOT EXISTS idx_passthrough_routes_active ON passthrough_routes(active);
 		CREATE INDEX IF NOT EXISTS idx_passthrough_routes_port_proto ON passthrough_routes(external_port, protocol);
@@ -116,8 +118,8 @@ func (s *postgresPassthroughStore) initSchema(ctx context.Context) error {
 func (s *postgresPassthroughStore) Save(ctx context.Context, route *PassthroughRecord) error {
 	query := `
 		INSERT INTO passthrough_routes (external_port, target_ip, target_port, protocol,
-			container_name, description, active, created_by, created_at, updated_at, saved_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			container_name, description, active, created_by, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		ON CONFLICT (external_port, protocol) DO UPDATE SET
 			target_ip = EXCLUDED.target_ip,
 			target_port = EXCLUDED.target_port,
@@ -125,7 +127,7 @@ func (s *postgresPassthroughStore) Save(ctx context.Context, route *PassthroughR
 			description = EXCLUDED.description,
 			active = EXCLUDED.active,
 			updated_at = EXCLUDED.updated_at,
-			saved_at = EXCLUDED.saved_at
+			save_id = gen_random_uuid()
 		RETURNING id, created_by, created_at
 	`
 
@@ -149,7 +151,6 @@ func (s *postgresPassthroughStore) Save(ctx context.Context, route *PassthroughR
 		route.Active,
 		route.CreatedBy,
 		route.CreatedAt,
-		route.UpdatedAt,
 		route.UpdatedAt,
 	).Scan(&route.ID, &route.CreatedBy, &route.CreatedAt)
 
@@ -258,7 +259,7 @@ func (s *postgresPassthroughStore) ListByContainer(ctx context.Context, containe
 	query := `
 		SELECT id, external_port, target_ip, target_port, protocol,
 			COALESCE(container_name, ''), COALESCE(description, ''), active,
-			COALESCE(created_by, ''), created_at, updated_at
+			COALESCE(created_by, ''), created_at, updated_at, save_id
 		FROM passthrough_routes
 		WHERE container_name = $1
 		ORDER BY external_port ASC
@@ -285,6 +286,7 @@ func (s *postgresPassthroughStore) ListByContainer(ctx context.Context, containe
 			&route.CreatedBy,
 			&route.CreatedAt,
 			&route.UpdatedAt,
+			&route.SaveID,
 		); err != nil {
 			return nil, fmt.Errorf("failed to scan passthrough route: %w", err)
 		}
@@ -314,11 +316,11 @@ func (s *postgresPassthroughStore) Delete(ctx context.Context, externalPort int,
 	return nil
 }
 
-// DeleteWrittenUntil removes a route unless it was saved after until. The
-// database checks that with the delete, however late it runs.
-func (s *postgresPassthroughStore) DeleteWrittenUntil(ctx context.Context, externalPort int, protocol string, until time.Time) error {
-	query := "DELETE FROM passthrough_routes WHERE external_port = $1 AND protocol = $2 AND (saved_at IS NULL OR saved_at <= $3)"
-	result, err := s.pool.Exec(ctx, query, externalPort, protocol, until)
+// DeleteUnlessSavedAgain removes a listed route unless it was saved again since.
+// The database checks that with the delete, however late it runs.
+func (s *postgresPassthroughStore) DeleteUnlessSavedAgain(ctx context.Context, listed *PassthroughRecord) error {
+	query := "DELETE FROM passthrough_routes WHERE external_port = $1 AND protocol = $2 AND save_id = $3"
+	result, err := s.pool.Exec(ctx, query, listed.ExternalPort, listed.Protocol, listed.SaveID)
 	if err != nil {
 		return fmt.Errorf("failed to delete passthrough route: %w", err)
 	}

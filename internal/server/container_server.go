@@ -143,7 +143,10 @@ type ContainerServer struct {
 	accountRemovals accountRemovals
 	// grantRemovals are the same for the boxes' collaborators: until one has
 	// ended the owner's grants count for nothing and none is added.
-	grantRemovals     accountRemovals
+	grantRemovals accountRemovals
+	// routeListings are, by container name, the cleanups that have not read
+	// yet which routes and ports were the deleted box's.
+	routeListings     accountRemovals
 	nativeTenantReady func() bool
 	// boxStarted, when set, runs after StartContainer starts a box (#3762).
 	boxStarted func(username string)
@@ -2642,13 +2645,13 @@ func (s *ContainerServer) cascadeContainerCleanup(ctx context.Context, container
 }
 
 // goneBox is a box that this daemon has deleted and still has to clean up after.
-// Its name may be a new box's by now, so what was written after at is not its.
+// Its name may be a new box's by now.
 type goneBox struct {
 	containerName, username string
-	at                      time.Time
 	accountRemoved          func() // call once its host account is removed
 	accountGone             func() // if set, runs after that, beside the stores
 	grantsRemoved           func() // call once its collaborators are removed
+	routesListed            func() // call once its routes and ports are read
 }
 
 // boxGone records that the box is deleted. Call it before anything that waits
@@ -2657,8 +2660,9 @@ type goneBox struct {
 // collaborators a new box has none and gets none.
 func (s *ContainerServer) boxGone(containerName, username string) *goneBox {
 	return &goneBox{
-		containerName: containerName, username: username, at: time.Now(),
+		containerName: containerName, username: username,
 		accountRemoved: s.accountRemovals.begin(username), grantsRemoved: s.grantRemovals.begin(username),
+		routesListed: s.routeListings.begin(containerName),
 	}
 }
 
@@ -2684,29 +2688,44 @@ func (s *ContainerServer) cascadeGoneBox(ctx context.Context, gone *goneBox) {
 	}()
 	defer func() { <-accountDone }()
 
+	// What is the old box's is read first, and what is removed is that, unless
+	// it was saved again since. Until it is read, this daemon saves no route
+	// or port for a new box of the name (waitOldRoutesListed).
+	//
 	// 1. Route store: enumerate this container's routes and drop each.
 	//    Skip if routeStore was never wired (daemon without app-hosting).
+	var routes []*app.RouteRecord
 	if s.routeStore != nil {
-		routes, err := s.routeStore.ListByContainer(ctx, containerName)
-		if err != nil {
+		var err error
+		if routes, err = s.routeStore.ListByContainer(ctx, containerName); err != nil {
 			log.Printf("[delete-cascade] list routes for %q failed: %v", containerName, err)
 		}
-		for _, r := range routes {
-			// The condition is checked by the database, so that a route saved
-			// for a new box stays, also if this call hangs meanwhile.
-			if err := s.routeStore.DeleteWrittenUntil(ctx, r.FullDomain, gone.at); err != nil {
-				log.Printf("[delete-cascade] delete route %q failed: %v", r.FullDomain, err)
-				continue
-			}
-			log.Printf("[delete-cascade] removed route %q (RouteSyncJob will reap Caddy entry)", r.FullDomain)
+	}
+	//     While the passthrough store is required but absent (degraded start,
+	//     #3333) the box is remembered and 2b runs when it installs (#3407).
+	pt := s.passthroughStoreForCascade(containerName)
+	var ports []*network.PassthroughRecord
+	if pt != nil {
+		var err error
+		if ports, err = pt.ListByContainer(ctx, containerName); err != nil {
+			log.Printf("[delete-cascade] list passthrough routes for %q failed: %v", containerName, err)
+		}
+	}
+	gone.routesListed()
 
-			// 2. TLS subject: only if we also have a proxy manager.
-			if s.proxyManager != nil {
-				if err := s.proxyManager.RemoveTLSSubject(r.FullDomain); err != nil {
-					log.Printf("[delete-cascade] remove TLS subject %q failed: %v", r.FullDomain, err)
-				} else {
-					log.Printf("[delete-cascade] removed TLS automation subject %q", r.FullDomain)
-				}
+	for _, r := range routes {
+		if err := s.routeStore.DeleteUnlessSavedAgain(ctx, r); err != nil {
+			log.Printf("[delete-cascade] delete route %q failed: %v", r.FullDomain, err)
+			continue
+		}
+		log.Printf("[delete-cascade] removed route %q (RouteSyncJob will reap Caddy entry)", r.FullDomain)
+
+		// 2. TLS subject: only if we also have a proxy manager.
+		if s.proxyManager != nil {
+			if err := s.proxyManager.RemoveTLSSubject(r.FullDomain); err != nil {
+				log.Printf("[delete-cascade] remove TLS subject %q failed: %v", r.FullDomain, err)
+			} else {
+				log.Printf("[delete-cascade] removed TLS automation subject %q", r.FullDomain)
 			}
 		}
 	}
@@ -2716,10 +2735,8 @@ func (s *ContainerServer) cascadeGoneBox(ctx context.Context, gone *goneBox) {
 	//     forever — a later recipe deploy wanting that same port fails with
 	//     a stale "already claimed" conflict against a container that no
 	//     longer exists.
-	//     While the store is required but absent (degraded start, #3333)
-	//     the box is remembered and this step runs when it installs (#3407).
-	if pt := s.passthroughStoreForCascade(containerName); pt != nil {
-		cascadePassthroughRoutes(ctx, pt, containerName, gone.at)
+	if err := removeListedPassthroughRoutes(ctx, pt, ports); err != nil {
+		log.Printf("[delete-cascade] passthrough routes for %q: %v", containerName, err)
 	}
 }
 
@@ -6357,6 +6374,9 @@ func (s *ContainerServer) localBackendHealthy() bool {
 func (s *ContainerServer) SetRouteCleanupDeps(routeStore routeLister, proxyManager *app.ProxyManager) {
 	s.routeStore = routeStore
 	s.proxyManager = proxyManager
+	if live, ok := routeStore.(*liveRouteStore); ok && live != nil {
+		live.beforeSave = s.waitOldRoutesListed
+	}
 }
 
 // SetPassthroughCleanupDep wires the passthrough store so DeleteContainer can
