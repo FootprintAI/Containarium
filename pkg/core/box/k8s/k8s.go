@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -135,6 +136,8 @@ type Backend struct {
 	sandboxes sandboxclient.Interface
 	dyn       dynamic.Interface // for the sshpiper Pipe CRD; nil disables gateway routing
 	router    gatewayRouter     // SSH-gateway routing seam; sshpiperRouter today
+
+	createLocks sync.Map // tenant → *sync.RWMutex, see createLock
 }
 
 var _ box.BoxBackend = (*Backend)(nil)
@@ -338,8 +341,15 @@ func (b *Backend) Create(ctx context.Context, spec box.BoxSpec) (*box.BoxStatus,
 		spec.Image = b.cfg.BoxImage
 	}
 
+	lock := b.createLock(tenant)
+	lock.RLock()
+	defer lock.RUnlock()
 	if _, err := b.clientset.CoreV1().Namespaces().Create(ctx, namespaceObject(ns, tenant), metav1.CreateOptions{}); ignoreExists(err) != nil {
 		return nil, fmt.Errorf("k8s: ensure namespace: %w", err)
+	}
+	// Before any Secret below is reused (#4878).
+	if err := b.takeOverUnfinishedDelete(ctx, tenant); err != nil {
+		return nil, fmt.Errorf("k8s: take over an unfinished delete: %w", err)
 	}
 	// Provision the data PVC before the Sandbox so the pod can mount it on
 	// first start. Per-box spec.Resources.StorageClass takes precedence over the
@@ -453,6 +463,10 @@ func (b *Backend) Delete(ctx context.Context, ref box.BoxRef, force bool) error 
 		}
 		return err
 	}
+	// Recorded first, so that a repeat can finish it once the Sandbox is gone.
+	if err := b.setUnfinishedDelete(ctx, ref.Tenant, true); err != nil {
+		return fmt.Errorf("k8s: record the delete: %w", err)
+	}
 	// Persistent storage: delete compute objects individually; keep namespace+PVC.
 	// Deleting the Sandbox cascades to its controller-owned children (pod +
 	// headless Service) via owner references; the daemon-owned data PVC carries
@@ -470,6 +484,7 @@ func (b *Backend) Delete(ctx context.Context, ref box.BoxRef, force bool) error 
 		func() error {
 			return ignoreNotFound(b.clientset.CoreV1().Secrets(ns).Delete(ctx, hostKeySecretName(ref.Tenant), metav1.DeleteOptions{}))
 		},
+		func() error { return b.setUnfinishedDelete(ctx, ref.Tenant, false) },
 	}
 	for _, del := range dels {
 		if err := del(); err != nil {

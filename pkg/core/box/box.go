@@ -328,3 +328,11 @@ type GPUCapable interface {
 type TTLCapable interface {
 	SetTTL(ctx context.Context, ref BoxRef, expiresAt *time.Time) error
 }
+
+// DeleteFinisher is an optional capability: a backend whose Delete can fail
+// after the box is gone, so that Get no longer finds it, implements it.
+// FinishDelete removes what such a delete left and reports whether there was
+// one; what belongs to a create in progress is not touched.
+type DeleteFinisher interface {
+	FinishDelete(ctx context.Context, ref BoxRef) (bool, error)
+}
