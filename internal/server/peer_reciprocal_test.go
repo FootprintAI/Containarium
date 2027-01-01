@@ -463,7 +463,9 @@ func TestReciprocalPeers_LifecycleIsForwardedOnce(t *testing.T) {
 
 			// The peer answers with HTTP 500, which is not a success.
 			withinDeadline(t, func() {
-				if err := tc.call(a.s, admin); err == nil || !strings.Contains(err.Error(), "returned status 500") {
+				// Start and stop now name the peer's HTTP status through
+				// peerCallError. Resize still uses the older wording.
+				if err := tc.call(a.s, admin); err == nil || !strings.Contains(err.Error(), "status 500") {
 					t.Errorf("%s: %v, want the peer's status", tc.verb, err)
 				}
 			})
