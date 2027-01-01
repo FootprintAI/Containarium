@@ -170,6 +170,10 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 		return nil, fmt.Errorf("account name %q exceeds Linux 32-character limit (%d chars); use shorter usernames", accountName, len(accountName))
 	}
 
+	// The grant is dated before the box is looked up: if that box is deleted
+	// while this runs, its cleanup takes the grant for an old one (#4924).
+	addedAt := time.Now()
+
 	// Check if container exists and is running
 	info, err := cm.manager.incus.GetContainer(containerName)
 	if err != nil {
@@ -214,7 +218,7 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 		CollaboratorUsername: collaboratorUsername,
 		AccountName:          accountName,
 		SSHPublicKey:         strings.Join(keys, "\n"),
-		CreatedAt:            time.Now(),
+		CreatedAt:            addedAt,
 		CreatedBy:            ownerUsername,
 		HasSudo:              grantSudo,
 		HasContainerRuntime:  grantContainerRuntime,
@@ -695,14 +699,8 @@ func (cm *CollaboratorManager) RemoveCollaboratorsAddedUntil(ownerUsername strin
 		if c.CreatedAt.After(until) {
 			continue
 		}
-		// Read again: the steps before may have taken long enough for the
-		// grant to be gone and made again for a new box.
-		cur, err := cm.store.Get(context.Background(), containerName, c.CollaboratorUsername)
-		if errors.Is(err, collaborator.ErrNotFound) || err == nil && cur.CreatedAt.After(until) {
-			continue
-		}
-		if err := deleteJumpServerAccountFn(c.AccountName, true); err != nil {
-			fmt.Printf("Warning: failed to remove jump server account %s: %v\n", c.AccountName, err)
+		if err := cm.removeOldAccount(c, until); err != nil {
+			log.Printf("Warning: failed to remove jump server account %q: %v (manual cleanup: run userdel -r for it, unless a new box has that collaborator)", c.AccountName, err)
 		}
 	}
 
@@ -713,6 +711,34 @@ func (cm *CollaboratorManager) RemoveCollaboratorsAddedUntil(ownerUsername strin
 	}
 
 	return nil
+}
+
+// removeOldAccount removes the host account of a deleted box's collaborator. The
+// grant may have been removed and made again for a new box since it was listed,
+// so it is read again under the lock that adds and removes hold. If that cannot
+// tell, the account stays: without its grant it opens no box.
+func (cm *CollaboratorManager) removeOldAccount(c *collaborator.Collaborator, until time.Time) error {
+	unlock, err := cm.lockForRemove(c.ContainerName, c.CollaboratorUsername)
+	if unlock != nil {
+		defer unlock()
+	}
+	if errors.Is(err, collaborator.ErrAccountBusy) {
+		return err
+	}
+	getRow := cm.getRow
+	if getRow == nil {
+		getRow = cm.store.Get
+	}
+	cur, err := getRow(context.Background(), c.ContainerName, c.CollaboratorUsername)
+	switch {
+	case errors.Is(err, collaborator.ErrNotFound):
+		return nil // removed since, with its account
+	case err != nil:
+		return fmt.Errorf("look up the grant: %w", err)
+	case cur.CreatedAt.After(until):
+		return nil
+	}
+	return deleteJumpServerAccountFn(c.AccountName, true)
 }
 
 // GenerateSSHCommand generates the SSH command for a collaborator

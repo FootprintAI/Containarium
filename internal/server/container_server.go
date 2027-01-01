@@ -683,15 +683,25 @@ func NewContainerServer(runtime string) (*ContainerServer, error) {
 	// Start the declarative Box controller alongside the imperative API when
 	// enabled (k8s runtime + CONTAINARIUM_K8S_OPERATOR). No-op otherwise.
 	maybeStartBoxOperator(runtime, bb)
-	return &ContainerServer{
+	s := &ContainerServer{
 		trackerEgress:    trackerEgressFromEnv(),
-		manager:          mgr,
 		boxBackend:       bb,
 		boxWriter:        newBoxWriterIfEnabled(runtime),
 		emitter:          events.NewEmitter(events.GetBus()),
 		pendingCreations: make(map[string]*PendingCreation),
 		platformStats:    platformstats.New(),
-	}, nil
+	}
+	s.useManager(mgr)
+	return s, nil
+}
+
+// useManager sets the Incus manager. Its creates leave the host account alone
+// while a deleted box's is being removed; publishCreatedBox makes it then.
+func (s *ContainerServer) useManager(mgr *container.Manager) {
+	s.manager = mgr
+	if mgr != nil {
+		mgr.SetHostAccountBusy(s.accountRemovals.busy)
+	}
 }
 
 // boxes returns the box-lifecycle backend. Production wires boxBackend in
@@ -2030,9 +2040,10 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 func (s *ContainerServer) cleanUpAfterDelete(ctx context.Context, gone *goneBox) {
 	// Without the cascade the public hostname returns 502 (the Caddy route
 	// still points at a deleted upstream IP) and Caddy keeps trying to
-	// ACME-renew an orphaned cert.
+	// ACME-renew an orphaned cert. The collaborators' grants go beside the
+	// routes: a new box must not be open to them because a route hangs.
+	gone.accountGone = func() { s.removeCollaboratorGrants(gone.username, gone.at) }
 	s.cascadeGoneBox(ctx, gone)
-	s.removeCollaboratorGrants(gone.username, gone.at)
 
 	// Drop the box's pipe from the sentinel's routing table now rather than
 	// leaving it live until the next tick (cloud #971 is the same clock,
@@ -2632,6 +2643,7 @@ type goneBox struct {
 	containerName, username string
 	at                      time.Time
 	accountRemoved          func() // call once its host account is removed
+	accountGone             func() // if set, runs after that, beside the stores
 }
 
 // boxGone records that the box is deleted. Call it before anything that waits
@@ -2649,13 +2661,16 @@ func (s *ContainerServer) cascadeGoneBox(ctx context.Context, gone *goneBox) {
 	accountDone := make(chan struct{})
 	go func() {
 		defer close(accountDone)
-		defer gone.accountRemoved()
 		// 3. Host user. DeleteJumpServerAccount is idempotent (no-op if the
 		//    user doesn't exist), so calling it when there isn't one is fine.
 		if err := deleteJumpServerAccount(username, false); err != nil {
 			log.Printf("[delete-cascade] delete host user %q failed: %v (manual cleanup: run userdel -r for the account named above)", username, err)
 		} else {
 			log.Printf("[delete-cascade] removed host user %q", username)
+		}
+		gone.accountRemoved()
+		if gone.accountGone != nil {
+			gone.accountGone()
 		}
 	}()
 	defer func() { <-accountDone }()

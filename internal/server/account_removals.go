@@ -67,6 +67,11 @@ func (a *accountRemovals) underWay(username string) removalsUnderWay {
 	return r
 }
 
+// busy reports whether the user's account is being removed now.
+func (a *accountRemovals) busy(username string) bool {
+	return len(a.underWay(username).ended) > 0
+}
+
 // wait returns once those removals have ended. It is false if it had to wait
 // and another removal began since: the new box is deleted too.
 func (r removalsUnderWay) wait() bool {

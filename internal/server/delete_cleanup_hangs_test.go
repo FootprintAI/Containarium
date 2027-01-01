@@ -21,6 +21,7 @@ import (
 	"github.com/footprintai/containarium/internal/app"
 	"github.com/footprintai/containarium/internal/events"
 	"github.com/footprintai/containarium/pkg/core/container"
+	"github.com/footprintai/containarium/pkg/core/incus/incustest"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -139,15 +140,20 @@ func TestDeleteContainer_OverlappingDeletesDoNotKeepHoldingTheCreate(t *testing.
 	for name, secondStatus := range map[string]int{"the second is refused": http.StatusBadRequest, "the second succeeds": http.StatusOK} {
 		t.Run(name, func(t *testing.T) {
 			h, _, end := olderCreateAndOthers(t, "", peerScript{}, nil)
-			arrived := make(chan int, 2)
+			arrived, stop := make(chan int, 2), make(chan struct{})
 			answer := []chan int{make(chan int, 1), make(chan int, 1)}
 			var n atomic.Int32
 			joinServer(h.s.peerPool, "b", scriptedDeletes(t, func(w http.ResponseWriter) {
 				i := int(n.Add(1)) - 1
 				arrived <- i
-				w.WriteHeader(<-answer[i])
+				select {
+				case code := <-answer[i]:
+					w.WriteHeader(code)
+				case <-stop:
+				}
 				_, _ = w.Write([]byte("{}"))
 			}))
+			t.Cleanup(func() { close(stop) }) // before the peer's Close, which waits
 			results := []chan error{make(chan error, 1), make(chan error, 1)}
 			send := func(i int) {
 				go func() { results[i] <- deleteAlice(h.s) }()
@@ -423,6 +429,15 @@ func lateCleanup(t *testing.T, inList bool) {
 
 	close(remove)
 	within(t, made, "the new box's account")
+	// Beside the hanging route store too, so that nobody keeps access by it.
+	select {
+	case until := <-grantsUntil:
+		if until.After(created) || until.Before(old) {
+			t.Errorf("grants removed until %v, want the time the old box was gone", until)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the grants' removal waits for the route store")
+	}
 	close(routes.resume)
 	if err := <-done; err != nil {
 		t.Fatalf("delete: %v", err)
@@ -434,9 +449,6 @@ func lateCleanup(t *testing.T, inList bool) {
 		if !hasRow(ports, port) {
 			t.Errorf("the new box's port %d was removed", port)
 		}
-	}
-	if until := <-grantsUntil; until.After(created) || until.Before(old) {
-		t.Errorf("grants removed until %v, want the time the old box was gone", until)
 	}
 	if got := strings.Join(account, ","); got != "removed,made" {
 		t.Errorf("host account: %s, want it removed and then made", got)
@@ -543,5 +555,28 @@ func TestHostAccountWrites_WaitForTheOldAccountsRemoval(t *testing.T) {
 		if err := call(); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "still being removed") {
 			t.Errorf("%s: %v, want Unavailable", name, err)
 		}
+	}
+}
+
+// An Incus create makes the host account itself. While the old box's is being
+// removed it does not, and succeeds: the account is made when that has ended.
+func TestUseManager_ACreateLeavesAnAccountBeingRemovedAlone(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := &ContainerServer{}
+	// Fails if the create gets to the account: the name is not a valid one.
+	const user = "0-not-a-login"
+	mgr := container.NewWithBackend(incustest.NewMockBackend())
+	s.useManager(mgr)
+	create := func() error {
+		_, err := mgr.Create(container.CreateOptions{Username: user, Image: "images:debian/12"})
+		return err
+	}
+	end := s.accountRemovals.begin(user)
+	if err := create(); err != nil {
+		t.Errorf("while the old account is being removed: %v", err)
+	}
+	end()
+	if s.accountRemovals.busy(user) {
+		t.Error("still busy after the removal")
 	}
 }

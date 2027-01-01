@@ -56,3 +56,32 @@ func TestCreate_NoSSHKeysJumpAccountFailureFailsCreate(t *testing.T) {
 		t.Error("failed jump account did not clean up the container")
 	}
 }
+
+// While the host account of the user's deleted box is being removed, a create
+// neither uses it nor waits for it, and does not remove it if it fails (#4924).
+func TestCreate_LeavesAHostAccountBeingRemovedAlone(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, keys := range [][]string{nil, {testSSHKey}} {
+		touched := 0
+		stubEnsureJumpAccount(t, func(string) error { touched++; return nil })
+		stubJumpAccount(t, func(string, string, string, bool) error { touched++; return nil })
+		m := NewWithBackend(&stagesBackend{})
+		busy := true
+		m.SetHostAccountBusy(func(string) bool { return busy })
+		opts := stagesOpts()
+		opts.SSHKeys = keys
+		if _, err := m.Create(opts); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		if touched != 0 {
+			t.Errorf("%d key(s): the create used the account being removed", len(keys))
+		}
+		busy = false
+		if _, err := m.Create(opts); err != nil {
+			t.Fatalf("Create once it is removed: %v", err)
+		}
+		if touched != 1 {
+			t.Errorf("%d key(s): account steps once it is removed = %d, want 1", len(keys), touched)
+		}
+	}
+}
