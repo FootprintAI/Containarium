@@ -269,6 +269,11 @@ func TestTenantDefault_DisableWithGroupAbsentDeletesNothing(t *testing.T) {
 					}
 				}
 			}
+			// Once the group exists again a repeat succeeds without looking at
+			// these rules, so the error must not let that pass for removal.
+			if err != nil && !strings.Contains(err.Error(), "a later --disable that succeeds does not show they are gone") {
+				t.Errorf("no warning about a later success:\n%v", err)
+			}
 			if err != nil && strings.Contains(err.Error(), other) {
 				t.Errorf("unrelated rule reported:\n%v", err)
 			}

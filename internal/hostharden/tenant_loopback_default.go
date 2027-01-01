@@ -211,7 +211,8 @@ func (d tenantDefault) reportListed(tool string) error {
 		return nil
 	}
 	return fmt.Errorf("%w: group %s does not exist, so these %s rules may be the tenant block's or another group's; "+
-		"check each --gid-owner and remove the tenant block's by hand (the same command with -D instead of -A):%s",
+		"check each --gid-owner and remove the tenant block's by hand (the same command with -D instead of -A). "+
+		"Setting up a tenant account creates the group again, and a later --disable that succeeds does not show they are gone:%s",
 		errListedRules, TenantGroup, tool, found.String())
 }
 

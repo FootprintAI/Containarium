@@ -408,8 +408,13 @@ the rules and the boot unit, and leaves tenant accounts in their group. While
 the file exists neither the daemon nor this command applies the block. If the
 `containarium-tenants` group was deleted, the rules can no longer be told from
 another group's: `--disable` then leaves them in place, lists them and exits
-non-zero, and you remove the right ones by hand. To opt
-out **before** upgrading to a release with this default, create the file first:
+non-zero, and you remove the right ones by hand. Do not take a later
+`--disable` that succeeds as proof that they are gone: setting up a tenant
+account creates the group again, possibly with a new number, and the command
+then no longer finds rules that carry the old one. Check with
+`sudo iptables -S OUTPUT` and `sudo ip6tables -S OUTPUT`.
+
+To opt out **before** upgrading to a release with this default, create the file first:
 
 ```bash
 sudo mkdir -p /etc/containarium
