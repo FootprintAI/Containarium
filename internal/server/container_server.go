@@ -2700,24 +2700,25 @@ func (s *ContainerServer) StartContainer(ctx context.Context, req *pb.StartConta
 						"ready_timeout_seconds": req.ReadyTimeoutSeconds,
 						"respect_hold":          req.RespectHold,
 					})
-					_, _, fwdErr := peer.ForwardRequest("POST", fmt.Sprintf("/v1/containers/%s/start", req.Username), authToken, body)
-					if fwdErr == nil {
-						// #1411: a peer-forwarded start reached the local
-						// stamp below only when Start succeeded on THIS
-						// daemon — never on this branch, so a container
-						// woken on a peer got none of the anti-thrash
-						// grace a locally-woken one does, and the very
-						// next autosleep tick could put it straight back
-						// to sleep. Best-effort, same as the local-success
-						// stamp: a failure here just means one extra
-						// wake→sleep flap, not a broken start.
-						if err := s.manager.SetConfig(req.Username+"-container", incus.LastStartedAtKey, time.Now().UTC().Format(time.RFC3339)); err != nil {
-							log.Printf("[autosleep] failed to stamp %s on %q after peer-forward: %v (continuing)", incus.LastStartedAtKey, req.Username, err)
-						}
-						return &pb.StartContainerResponse{
-							Message: fmt.Sprintf("Container for user %s started on backend %s", req.Username, peer.ID),
-						}, nil
+					respBody, statusCode, fwdErr := peer.ForwardRequest("POST", fmt.Sprintf("/v1/containers/%s/start", req.Username), authToken, body)
+					if err := peerCallError(peer.ID, "start "+req.Username, statusCode, respBody, fwdErr); err != nil {
+						return nil, err
 					}
+					// #1411: a peer-forwarded start reached the local
+					// stamp below only when Start succeeded on THIS
+					// daemon — never on this branch, so a container
+					// woken on a peer got none of the anti-thrash
+					// grace a locally-woken one does, and the very
+					// next autosleep tick could put it straight back
+					// to sleep. Best-effort, same as the local-success
+					// stamp: a failure here just means one extra
+					// wake→sleep flap, not a broken start.
+					if err := s.manager.SetConfig(req.Username+"-container", incus.LastStartedAtKey, time.Now().UTC().Format(time.RFC3339)); err != nil {
+						log.Printf("[autosleep] failed to stamp %s on %q after peer-forward: %v (continuing)", incus.LastStartedAtKey, req.Username, err)
+					}
+					return &pb.StartContainerResponse{
+						Message: fmt.Sprintf("Container for user %s started on backend %s", req.Username, peer.ID),
+					}, nil
 				}
 			}
 			return nil, lifecycleError(codes.Internal, fmt.Sprintf("failed to start container: %v", err), err)
@@ -2937,12 +2938,13 @@ func (s *ContainerServer) stopContainer(ctx context.Context, req *pb.StopContain
 			}
 			if peer != nil {
 				body, _ := json.Marshal(map[string]bool{"force": req.Force, "hold": req.Hold})
-				_, _, fwdErr := peer.ForwardRequest("POST", fmt.Sprintf("/v1/containers/%s/stop", req.Username), authToken, body)
-				if fwdErr == nil {
-					return &pb.StopContainerResponse{
-						Message: fmt.Sprintf("Container for user %s stopped on backend %s", req.Username, peer.ID),
-					}, nil
+				respBody, statusCode, fwdErr := peer.ForwardRequest("POST", fmt.Sprintf("/v1/containers/%s/stop", req.Username), authToken, body)
+				if err := peerCallError(peer.ID, "stop "+req.Username, statusCode, respBody, fwdErr); err != nil {
+					return nil, err
 				}
+				return &pb.StopContainerResponse{
+					Message: fmt.Sprintf("Container for user %s stopped on backend %s", req.Username, peer.ID),
+				}, nil
 			}
 		}
 		return nil, lifecycleError(codes.Internal, fmt.Sprintf("failed to stop container: %v", err), err)
