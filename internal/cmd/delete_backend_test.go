@@ -27,7 +27,7 @@ func (d *backendDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer d.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	boxOn := func(backend string) string {
-		return `{"name":"alice-container","username":"alice","state":"CONTAINER_STATE_RUNNING","backendId":"` + backend + `"}`
+		return `{"name":"alice-container","username":"alice","state":"CONTAINER_STATE_RUNNING","backendId":"` + backend + `","deletePolicyReported":true}`
 	}
 	switch {
 	case r.Method == http.MethodDelete:

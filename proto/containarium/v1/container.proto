@@ -415,6 +415,14 @@ message Container {
   // then carries no cause). Read-only; held in memory by the daemon
   // that ran the create, so a daemon restart forgets it.
   string provisioning_error = 37;
+
+  // True when delete_policy is what the box's own backend records, so an
+  // UNSPECIFIED value means "not protected". Set by ListContainers. False
+  // means the server cannot vouch for delete_policy: it predates this field,
+  // or a backend relays the box from another backend, which is never vouched
+  // for. Bulk deletion must not treat such a box of another backend as
+  // unprotected (#4876).
+  bool delete_policy_reported = 38;
 }
 
 // StopReason says why a box last stopped (#3977). The daemon names a reason

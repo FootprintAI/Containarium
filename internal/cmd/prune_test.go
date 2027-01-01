@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/pkg/core/incus"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 func names(cs []incus.ContainerInfo) []string {
@@ -33,7 +34,7 @@ func TestFilterForPrune(t *testing.T) {
 
 	cases := []struct {
 		name         string
-		state        string
+		state        pb.ContainerState
 		nameContains string
 		olderThan    time.Duration
 		labels       map[string]string
@@ -41,17 +42,17 @@ func TestFilterForPrune(t *testing.T) {
 	}{
 		{
 			name:  "core is never matched (state=running)",
-			state: "running",
+			state: pb.ContainerState_CONTAINER_STATE_RUNNING,
 			want:  []string{"pr-42-box", "run-new", "run-old"}, // core-pg excluded
 		},
 		{
 			name:  "stopped only",
-			state: "stopped",
+			state: pb.ContainerState_CONTAINER_STATE_STOPPED,
 			want:  []string{"no-age", "stop-new", "stop-old"},
 		},
 		{
 			name:      "stopped + older-than 1h",
-			state:     "stopped",
+			state:     pb.ContainerState_CONTAINER_STATE_STOPPED,
 			olderThan: time.Hour,
 			want:      []string{"stop-old"}, // stop-new too young; no-age has no CreatedAt → excluded
 		},
@@ -117,7 +118,7 @@ func TestFilterForPrune_SkipsProtected(t *testing.T) {
 	}
 	// Broad filter (all running, >1h old) that matches BOTH boxes on every
 	// axis; only the unprotected one should come back.
-	got := names(filterForPrune(fleet, "running", "", time.Hour, nil, now))
+	got := names(filterForPrune(fleet, pb.ContainerState_CONTAINER_STATE_RUNNING, "", time.Hour, nil, now))
 	if len(got) != 1 || got[0] != "leaked-box" {
 		t.Fatalf("filterForPrune = %v; want only [leaked-box] (protected runner must be skipped)", got)
 	}

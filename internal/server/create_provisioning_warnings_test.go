@@ -167,6 +167,35 @@ func TestPeerFetchContainers_CarriesProvisioningWarnings(t *testing.T) {
 	}
 }
 
+// `containarium prune` asks the daemon which boxes are protected (#284), so a
+// peer's protected box must not lose the mark on the way through (#4876).
+func TestPeerFetchContainers_CarriesDeletePolicy(t *testing.T) {
+	body, err := protojson.Marshal(&pb.ListContainersResponse{Containers: []*pb.Container{{
+		Name:         "alice-container",
+		Username:     "alice",
+		DeletePolicy: pb.DeletePolicy_DELETE_POLICY_PROTECTED,
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	got, err := peerFor(srv).fetchContainers("")
+	if err != nil {
+		t.Fatalf("fetchContainers: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("peer list = %+v, want one box", got)
+	}
+	st := boxlxc.StatusFromInfo(&got[0])
+	if p := toProtoContainer(&st).GetDeletePolicy(); p != pb.DeletePolicy_DELETE_POLICY_PROTECTED {
+		t.Errorf("peer box delete_policy = %v, want DELETE_POLICY_PROTECTED", p)
+	}
+}
+
 // #4217: the backend already logs each failed stack step when it happens, so
 // the async goroutine must not log the same warning a second time. The warning
 // stays in info.Warnings (sync response) and in the box's kept warnings
