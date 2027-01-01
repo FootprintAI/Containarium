@@ -127,7 +127,7 @@ func runPrune(_ *cobra.Command, _ []string) error {
 	var deleted, failed int
 	for _, c := range matches {
 		key := pruneDeleteKey(c)
-		if err := pruneDelete(key, pruneForce); err != nil {
+		if err := pruneDelete(key, c.BackendID, pruneForce); err != nil {
 			fmt.Printf("  ✗ %s: %v\n", key, err)
 			failed++
 			continue
@@ -217,12 +217,14 @@ func pruneList() ([]incus.ContainerInfo, error) {
 	return listLocal()
 }
 
-func pruneDelete(username string, force bool) error {
+// pruneDelete names the backend the matched box was listed on: a user can have
+// another box elsewhere that the filter did not match (#4803).
+func pruneDelete(username, backendID string, force bool) error {
 	if httpMode && serverAddr != "" {
-		return deleteRemoteHTTP(username, force)
+		return deleteRemoteHTTP(username, backendID, force)
 	}
 	if serverAddr != "" {
-		return deleteRemote(username, force)
+		return deleteRemote(username, backendID, force)
 	}
 	return deleteLocal(username, force)
 }
