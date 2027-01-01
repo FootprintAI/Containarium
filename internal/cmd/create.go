@@ -414,6 +414,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 
 		// Check if container exists
 		var containerExists, failedCreate bool
+		var deleteFrom string // see forceDeleteBackend
 		if httpMode && serverAddr != "" {
 			// Remote mode via HTTP
 			httpClient, err := client.NewHTTPClient(serverAddr, authToken)
@@ -427,6 +428,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				return err
 			}
 			containerExists, failedCreate = existsForForce(info, getErr)
+			deleteFrom = forceDeleteBackend(info, createBackendID)
 		} else if serverAddr != "" {
 			// Remote mode via gRPC
 			grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
@@ -440,6 +442,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				return err
 			}
 			containerExists, failedCreate = existsForForce(info, getErr)
+			deleteFrom = forceDeleteBackend(info, createBackendID)
 		} else {
 			// Local mode via Incus
 			var existsErr error
@@ -472,7 +475,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				}
 				defer func() { _ = httpClient.Close() }()
 
-				resp, delErr := httpClient.DeleteContainerWithResponse(username, true)
+				resp, delErr := httpClient.DeleteContainerOn(username, deleteFrom, true)
 				if err := forceDeleteOutcome(username, failedCreate, resp, delErr); err != nil {
 					return err
 				}
@@ -484,7 +487,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				}
 				defer func() { _ = grpcClient.Close() }()
 
-				resp, delErr := grpcClient.DeleteContainerWithResponse(username, true)
+				resp, delErr := grpcClient.DeleteContainerOn(username, deleteFrom, true)
 				if err := forceDeleteOutcome(username, failedCreate, resp, delErr); err != nil {
 					return err
 				}

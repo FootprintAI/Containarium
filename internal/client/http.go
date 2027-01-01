@@ -276,6 +276,7 @@ type containerResponse struct {
 	ProvisioningWarnings []string `json:"provisioningWarnings"`
 	// Why a failed async create failed (#4250).
 	ProvisioningError string `json:"provisioningError"`
+	BackendID         string `json:"backendId"`
 }
 
 type resourceLimits struct {
@@ -353,6 +354,7 @@ func containerToIncusInfo(c *containerResponse) incus.ContainerInfo {
 	}
 	info.ProvisioningWarnings = c.ProvisioningWarnings
 	info.ProvisioningError = c.ProvisioningError
+	info.BackendID = c.BackendID
 
 	return info
 }
@@ -1436,12 +1438,25 @@ func (c *HTTPClient) DeleteContainer(username string, force bool) error {
 // reply, which says whether a forced delete left a newer create in place
 // (#4794).
 func (c *HTTPClient) DeleteContainerWithResponse(username string, force bool) (*pb.DeleteContainerResponse, error) {
+	return c.DeleteContainerOn(username, "", force)
+}
+
+// DeleteContainerOn deletes the user's box on backendID only (#4803); with ""
+// the daemon decides, as DeleteContainerWithResponse.
+func (c *HTTPClient) DeleteContainerOn(username, backendID string, force bool) (*pb.DeleteContainerResponse, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	path := fmt.Sprintf("/v1/containers/%s", url.PathEscape(username))
+	query := url.Values{}
 	if force {
-		path += "?force=true"
+		query.Set("force", "true")
+	}
+	if backendID != "" {
+		query.Set("backend_id", backendID)
+	}
+	path := fmt.Sprintf("/v1/containers/%s", url.PathEscape(username))
+	if len(query) > 0 {
+		path += "?" + query.Encode()
 	}
 
 	resp, err := c.doRequest(ctx, http.MethodDelete, path, nil)

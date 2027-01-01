@@ -32,6 +32,7 @@ type API interface {
 	ListContainers() (*ListContainersResponse, error)
 	GetContainer(username string) (*GetContainerResponse, error)
 	DeleteContainer(username string, force bool) (*DeleteContainerResponse, error)
+	DeleteContainerOn(username, backendID string, force bool) (*DeleteContainerResponse, error)
 	StartContainer(username string, waitForReady bool) (*StartContainerResponse, error)
 	StopContainer(username string, force bool) (*StopContainerResponse, error)
 	ResizeContainer(username, cpu, memory, disk, memoryRequest, cpuRequest string) (*ResizeContainerResponse, error)

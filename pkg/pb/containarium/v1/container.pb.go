@@ -2616,7 +2616,15 @@ type DeleteContainerRequest struct {
 	// Username of the container to delete
 	Username string `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
 	// Force delete even if container is running
-	Force         bool `protobuf:"varint,2,opt,name=force,proto3" json:"force,omitempty"`
+	Force bool `protobuf:"varint,2,opt,name=force,proto3" json:"force,omitempty"`
+	// Delete the box on this backend only, and leave a box of the same user on
+	// any other backend. Without it the delete acts on the box a read reports,
+	// and is refused when that cannot be told: when boxes on several backends
+	// could be meant, or when the box left is not the one an earlier delete was
+	// sent to (#4803). A backend that has no box of the user itself, only one on
+	// a peer of its own, is an error. "@self" is the daemon that gets the
+	// request. A daemon that predates the field ignores it.
+	BackendId     string `protobuf:"bytes,3,opt,name=backend_id,json=backendId,proto3" json:"backend_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2663,6 +2671,13 @@ func (x *DeleteContainerRequest) GetForce() bool {
 		return x.Force
 	}
 	return false
+}
+
+func (x *DeleteContainerRequest) GetBackendId() string {
+	if x != nil {
+		return x.BackendId
+	}
+	return ""
 }
 
 // DeleteContainerResponse is the response from deleting a container
@@ -7393,10 +7408,12 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\x14GetConsoleLogRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\")\n" +
 	"\x15GetConsoleLogResponse\x12\x10\n" +
-	"\x03log\x18\x01 \x01(\tR\x03log\"J\n" +
+	"\x03log\x18\x01 \x01(\tR\x03log\"i\n" +
 	"\x16DeleteContainerRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x14\n" +
-	"\x05force\x18\x02 \x01(\bR\x05force\"\x9d\x01\n" +
+	"\x05force\x18\x02 \x01(\bR\x05force\x12\x1d\n" +
+	"\n" +
+	"backend_id\x18\x03 \x01(\tR\tbackendId\"\x9d\x01\n" +
 	"\x17DeleteContainerResponse\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12%\n" +
 	"\x0econtainer_name\x18\x02 \x01(\tR\rcontainerName\x12A\n" +

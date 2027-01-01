@@ -21,7 +21,7 @@ func TestDeleteBox_ForceShowsWhatTheDaemonSaysOverHTTP(t *testing.T) {
 	serverAddr, httpMode, authToken = srv.URL, true, "tok"
 
 	var err error
-	out := captureStdout(t, func() { err = deleteBox("alice", true) })
+	out := captureStdout(t, func() { err = deleteBoxOn("alice", "", true) })
 	if err != nil {
 		t.Fatalf("deleteBox: %v", err)
 	}

@@ -74,8 +74,8 @@ func (s *ContainerServer) boxOrder(rec *forwardedCreation, atLoad []string, b *i
 	return boxUnclear
 }
 
-// listedBox picks, from what all peers list, the box of username that a read or
-// a delete is about, and says how it stands to rec's create (rec may be nil).
+// listedBox picks, from what all peers list, the box of username that a read is
+// about, and says how it stands to rec's create (rec may be nil).
 // Several can be listed, in any order, so the choice does not depend on it: an
 // unclear box goes first, as nothing may be decided beside one; then a newer
 // one, which replaces the create; then an older one, beside which the create is
@@ -83,7 +83,8 @@ func (s *ContainerServer) boxOrder(rec *forwardedCreation, atLoad []string, b *i
 //
 // A peer also lists the boxes of its own peers, without a creation time. Such
 // an entry counts only when the backend it came from does not list the box
-// itself, and as the create's own when it came from the create's backend.
+// itself, and as the create's own when it came from the create's backend. That
+// goes by names, so a delete does not rely on it (choosePeerDelete).
 func (s *ContainerServer) listedBox(rec *forwardedCreation, atLoad []string, username string, listed []incus.ContainerInfo) (picked incus.ContainerInfo, order boxOrdering, ok bool) {
 	name := username + "-container"
 	owners := map[string]bool{}

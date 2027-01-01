@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -40,6 +41,8 @@ type failedCreateHost struct {
 	getErr    error // what looking up an instance fails with
 	deleteErr error // what removing an instance fails with
 	onGet     func()
+	// afterDelete runs, unlocked, once an instance is removed.
+	afterDelete func()
 }
 
 func (h *failedCreateHost) Create(_ context.Context, spec box.BoxSpec) (*box.BoxStatus, error) {
@@ -78,13 +81,28 @@ func newFailedCreateHost(t *testing.T, leaves bool) *failedCreateHost {
 		}
 		return &incus.ContainerInfo{Name: name, State: "Running"}, nil
 	}
-	mock.DeleteContainerFunc = func(name string) error {
+	mock.ListContainersFunc = func() ([]incus.ContainerInfo, error) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		var out []incus.ContainerInfo
+		for name, ok := range h.instances {
+			if ok {
+				out = append(out, incus.ContainerInfo{Name: name, State: "Running", CreatedAt: time.Now()})
+			}
+		}
+		return out, nil
+	}
+	mock.DeleteContainerFunc = func(name string) error {
+		h.mu.Lock()
 		if h.deleteErr != nil {
+			defer h.mu.Unlock()
 			return h.deleteErr
 		}
 		delete(h.instances, name)
+		h.mu.Unlock()
+		if h.afterDelete != nil {
+			h.afterDelete()
+		}
 		return nil
 	}
 	mgr := container.NewWithBackend(mock)

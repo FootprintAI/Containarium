@@ -8,16 +8,19 @@ import (
 func resetBoxDelete(t *testing.T) *[]string {
 	t.Helper()
 	var calls []string
-	old, oy, of := boxDeleteFn, boxDeleteYes, boxDeleteForce
-	boxDeleteFn = func(username string, force bool) error {
+	old, oy, of, ob := boxDeleteFn, boxDeleteYes, boxDeleteForce, boxDeleteBackendID
+	boxDeleteFn = func(username, backendID string, force bool) error {
 		calls = append(calls, username)
+		if backendID != "" {
+			calls = append(calls, "on "+backendID)
+		}
 		if force {
 			calls = append(calls, "force")
 		}
 		return nil
 	}
-	t.Cleanup(func() { boxDeleteFn, boxDeleteYes, boxDeleteForce = old, oy, of })
-	boxDeleteYes, boxDeleteForce = false, false
+	t.Cleanup(func() { boxDeleteFn, boxDeleteYes, boxDeleteForce, boxDeleteBackendID = old, oy, of, ob })
+	boxDeleteYes, boxDeleteForce, boxDeleteBackendID = false, false, ""
 	return &calls
 }
 
@@ -65,5 +68,18 @@ func TestBoxDelete_NeedsExactlyOneBoxAndDefaultsAreSafe(t *testing.T) {
 func TestDelete_StillHasNoYesFlag(t *testing.T) {
 	if deleteCmd.Flags().Lookup("yes") != nil {
 		t.Fatal("`containarium delete` must keep its existing behavior (no --yes)")
+	}
+}
+
+func TestBoxDelete_BackendIDPassesThrough(t *testing.T) {
+	calls := resetBoxDelete(t)
+	if err := boxDeleteCmd.ParseFlags([]string{"--yes", "--backend-id", "backend-b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runBoxDelete(boxDeleteCmd, []string{"alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(*calls, ","); got != "alice,on backend-b" {
+		t.Errorf("calls = %q, want the box on backend-b", got)
 	}
 }

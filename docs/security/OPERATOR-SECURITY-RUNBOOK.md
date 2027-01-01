@@ -1251,6 +1251,40 @@ What to know:
 - Under the preset a reverse-tunnel relay is simply not on the list, so it is
   blocked in enforce mode and shows up in `plan` while soaking.
 
+### Limiting what boxes reach on the host itself
+
+On a dedicated host whose boxes should reach the model gateway and nothing else
+there, add a host-side limit next to the allow-list-only preset:
+
+```bash
+# 8080: the port in the gateway URL the boxes use (the daemon's HTTP port)
+sudo containarium hostharden limit-bridge --gateway-port 8080 --persist incusbr0
+```
+
+From the bridge, only DHCP, that port and replies to connections the host opened
+are accepted, on every address the host has. All IPv6 from the bridge to the host or
+through it is dropped. `--persist` adds a boot unit; `--remove` takes out the rules and the unit.
+
+- Boxes no longer resolve names through the host. Install what a box needs first,
+  and give it the gateway by address, not by name. A recipe that installs packages
+  fails on a box created after the limit.
+- It covers everything on the bridge, including the daemon's own service
+  containers: they lose name resolution too, so certificate issuance and package or
+  signature updates in them stop. Egress through the client's own connection, which
+  uses a relay on the bridge address, stops as well. Do not use the limit on a host
+  that serves public routes or other tenants.
+- It covers this bridge only, and needs iptables, ip6tables and Incus's nftables
+  firewall driver. The command refuses to run without that driver.
+- The allowed port serves the daemon's whole HTTP API, not only the gateway;
+  authentication on that API still decides what a box can do with it.
+- It does not limit IPv4 traffic to other hosts, or any traffic between two containers
+  on the same bridge, IPv6 included. Keep the network policy, and check
+  with `containarium network-policy status` that it is enforcing.
+- Run it again after another tool changes or reloads the firewall: it puts its rules
+  back at the top. Nothing watches for this.
+- If the boot unit fails, boxes still start and the unit keeps retrying. After a
+  reboot, check `systemctl status containarium-bridge-limit-<bridge>`.
+
 ### Cloud metadata is denied by default
 
 The metadata service (`169.254.169.254`) hands out instance credentials and is

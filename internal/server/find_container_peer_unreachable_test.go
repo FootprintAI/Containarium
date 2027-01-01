@@ -6,9 +6,11 @@ package server
 // unhealthy right now.
 
 import (
-	"errors"
+	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/footprintai/containarium/internal/auth"
 	"github.com/footprintai/containarium/internal/metrics/platformstats"
@@ -46,7 +48,8 @@ func TestFindContainerPeer_UnhealthyPeer_ReportsUnreachableNotJustNil(t *testing
 func TestDeleteContainer_UnreachablePeer_DoesNotClaimNotFound(t *testing.T) {
 	mock := incustest.NewMockBackend() // empty: alice-container isn't local
 	mock.GetContainerFunc = func(string) (*incus.ContainerInfo, error) {
-		return nil, errors.New("instance not found")
+		// What Incus answers for a missing instance.
+		return nil, api.StatusErrorf(http.StatusNotFound, "Instance not found")
 	}
 
 	pp := NewPeerPool("local-vm", "", nil, "")
