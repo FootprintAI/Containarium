@@ -14,11 +14,8 @@ func getLabelsLocal(username string) (map[string]string, error) {
 		return nil, fmt.Errorf("failed to connect to Incus: %w (is Incus running?)", err)
 	}
 
-	containerName := username + "-container"
-
-	// Check if container exists
-	if !mgr.ContainerExists(containerName) {
-		return nil, fmt.Errorf("container %q does not exist", containerName)
+	if _, err := mgr.Get(username); err != nil {
+		return nil, formatContainerReadErr(username, err)
 	}
 
 	// Note: Manager methods expect username (without -container suffix)
@@ -33,9 +30,8 @@ func setLabelsLocal(username string, labels map[string]string) error {
 
 	containerName := username + "-container"
 
-	// Check if container exists
-	if !mgr.ContainerExists(containerName) {
-		return fmt.Errorf("container %q does not exist", containerName)
+	if _, err := mgr.Get(username); err != nil {
+		return formatContainerReadErr(username, err)
 	}
 
 	// Get current labels if not overwriting
@@ -79,9 +75,8 @@ func removeLabelsLocal(username string, keys []string) error {
 
 	containerName := username + "-container"
 
-	// Check if container exists
-	if !mgr.ContainerExists(containerName) {
-		return fmt.Errorf("container %q does not exist", containerName)
+	if _, err := mgr.Get(username); err != nil {
+		return formatContainerReadErr(username, err)
 	}
 
 	// Get current labels to show which were actually removed
