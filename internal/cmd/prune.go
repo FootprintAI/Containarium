@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/footprintai/containarium/internal/client"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"github.com/spf13/cobra"
@@ -31,7 +32,10 @@ deleting them one by one.
 Built for fleet hygiene: reaping a pile of leaked/finished ephemeral boxes
 (e.g. CI debug boxes that outlived their run). It LISTs containers, narrows by
 the filters you pass, shows exactly which boxes match, and — after you confirm —
-deletes each. Core platform containers are never eligible.
+deletes each. Core platform containers and protected boxes are never eligible.
+
+A box on another backend is also skipped, and listed, when the daemon does not
+report its delete protection (a daemon older than this command).
 
 At least one filter is required (refusing to prune everything by accident).
 Filters combine with AND. By default you're prompted to confirm; use --yes to
@@ -105,6 +109,15 @@ func runPrune(_ *cobra.Command, _ []string) error {
 
 	if len(matches) == 0 {
 		fmt.Println("No containers match the filter — nothing to prune.")
+		return nil
+	}
+
+	matches, unvouched, ownErr := splitUnvouched(matches, pruneOwnBackendID)
+	if len(unvouched) > 0 {
+		printUnvouched(unvouched, ownErr)
+	}
+	if len(matches) == 0 {
+		fmt.Println("Nothing to prune.")
 		return nil
 	}
 
@@ -184,6 +197,65 @@ func filterForPrune(containers []incus.ContainerInfo, state pb.ContainerState, n
 		matches = append(matches, c)
 	}
 	return matches
+}
+
+// splitUnvouched separates out the matches whose delete protection the listing
+// cannot be trusted for: the daemon did not report it (#4876) and the box is on
+// a backend that is not the daemon's own, where an older daemon drops it. A box
+// with no backend ID, or on the daemon's own, is kept. ownBackendID is asked
+// only when some box needs it; when it fails, every box with a backend ID that
+// the daemon did not report is separated out, and its error is returned.
+func splitUnvouched(matches []incus.ContainerInfo, ownBackendID func() (string, error)) (kept, unvouched []incus.ContainerInfo, ownErr error) {
+	var own string
+	asked := false
+	for _, c := range matches {
+		if c.DeletePolicyReported || c.BackendID == "" {
+			kept = append(kept, c)
+			continue
+		}
+		if !asked {
+			asked = true
+			own, ownErr = ownBackendID()
+		}
+		if own != "" && c.BackendID == own {
+			kept = append(kept, c)
+		} else {
+			unvouched = append(unvouched, c)
+		}
+	}
+	return kept, unvouched, ownErr
+}
+
+func printUnvouched(unvouched []incus.ContainerInfo, ownErr error) {
+	fmt.Printf("Skipped %d matching container(s): the daemon does not report their delete protection, so they may be protected.\n", len(unvouched))
+	for _, c := range unvouched {
+		fmt.Printf("  - %-24s backend=%s\n", pruneDeleteKey(c), c.BackendID)
+	}
+	if ownErr != nil {
+		fmt.Printf("The daemon's own backend could not be determined (%v), so its boxes are skipped too.\n", ownErr)
+	}
+	fmt.Println("Upgrade the daemon, and any backend that relays these boxes, to prune them.")
+}
+
+// pruneOwnBackendID asks the daemon for its own backend ID.
+func pruneOwnBackendID() (string, error) {
+	if httpMode && serverAddr != "" {
+		c, err := client.NewHTTPClient(serverAddr, authToken)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = c.Close() }()
+		return c.LocalBackendID()
+	}
+	if serverAddr != "" {
+		c, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = c.Close() }()
+		return c.LocalBackendID()
+	}
+	return "", nil
 }
 
 // containerState reads a ContainerInfo.State as the proto enum. The spelling

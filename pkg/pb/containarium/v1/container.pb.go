@@ -1126,8 +1126,14 @@ type Container struct {
 	// then carries no cause). Read-only; held in memory by the daemon
 	// that ran the create, so a daemon restart forgets it.
 	ProvisioningError string `protobuf:"bytes,37,opt,name=provisioning_error,json=provisioningError,proto3" json:"provisioning_error,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// True when delete_policy is what the box's own backend records, so an
+	// UNSPECIFIED value means "not protected". Set by ListContainers. False
+	// means the server cannot vouch for delete_policy: it predates this field,
+	// or the box was relayed by a backend that does. Bulk deletion must not
+	// treat such a box of another backend as unprotected (#4876).
+	DeletePolicyReported bool `protobuf:"varint,38,opt,name=delete_policy_reported,json=deletePolicyReported,proto3" json:"delete_policy_reported,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *Container) Reset() {
@@ -1417,6 +1423,13 @@ func (x *Container) GetProvisioningError() string {
 		return x.ProvisioningError
 	}
 	return ""
+}
+
+func (x *Container) GetDeletePolicyReported() bool {
+	if x != nil {
+		return x.DeletePolicyReported
+	}
+	return false
 }
 
 // ContainerMetrics contains runtime metrics for a container
@@ -7252,7 +7265,7 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\vmac_address\x18\x02 \x01(\tR\n" +
 	"macAddress\x12\x1c\n" +
 	"\tinterface\x18\x03 \x01(\tR\tinterface\x12\x16\n" +
-	"\x06bridge\x18\x04 \x01(\tR\x06bridge\"\x84\x0e\n" +
+	"\x06bridge\x18\x04 \x01(\tR\x06bridge\"\xba\x0e\n" +
 	"\tContainer\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x125\n" +
@@ -7300,7 +7313,8 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\x10last_stop_reason\x18\" \x01(\x0e2\x1b.containarium.v1.StopReasonR\x0elastStopReason\x122\n" +
 	"\x15ttl_remaining_seconds\x18# \x01(\x03R\x13ttlRemainingSeconds\x123\n" +
 	"\x15provisioning_warnings\x18$ \x03(\tR\x14provisioningWarnings\x12-\n" +
-	"\x12provisioning_error\x18% \x01(\tR\x11provisioningError\x1a9\n" +
+	"\x12provisioning_error\x18% \x01(\tR\x11provisioningError\x124\n" +
+	"\x16delete_policy_reported\x18& \x01(\bR\x14deletePolicyReported\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xcd\x03\n" +

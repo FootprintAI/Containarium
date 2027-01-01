@@ -1588,6 +1588,7 @@ func (s *ContainerServer) ListContainers(ctx context.Context, req *pb.ListContai
 			pc.Pool = s.resolvePool(pc.BackendId)
 			pc.SshHost = s.sshHost
 			s.withEncryptionState(ctx, pc)
+			pc.DeletePolicyReported = true
 			protoContainers = append(protoContainers, pc)
 		}
 	} else {
@@ -1648,6 +1649,7 @@ func (s *ContainerServer) ListContainers(ctx context.Context, req *pb.ListContai
 			// asking THIS daemon's hooks about them would answer from the wrong
 			// key custody and report every remote container as unencrypted.
 			s.withEncryptionState(ctx, pc)
+			pc.DeletePolicyReported = true
 			protoContainers = append(protoContainers, pc)
 		}
 	}
@@ -1669,6 +1671,7 @@ func (s *ContainerServer) ListContainers(ctx context.Context, req *pb.ListContai
 			pc := toProtoContainer(&st)
 			pc.Pool = s.resolvePool(pc.BackendId)
 			pc.SshHost = s.sshHost
+			pc.DeletePolicyReported = peerContainers[i].DeletePolicyReported
 			protoContainers = append(protoContainers, pc)
 		}
 		for _, u := range unreachable {
