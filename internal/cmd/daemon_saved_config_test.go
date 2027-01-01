@@ -5,7 +5,11 @@ package cmd
 import (
 	"context"
 	"errors"
-	"os"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -112,25 +116,82 @@ func TestLoadSavedDaemonConfig(t *testing.T) {
 	}
 }
 
-// runDaemon cannot run in a unit test, so check in its source that the read
-// result reaches both writers.
+// runDaemon cannot run in a unit test, so check in its syntax tree that the
+// read result reaches both writers.
 func TestRunDaemonPassesSavedConfigState(t *testing.T) {
-	src, err := os.ReadFile("daemon.go")
+	file, err := parser.ParseFile(token.NewFileSet(), "daemon.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := strings.Join(strings.Fields(string(src)), " ")
-	for _, want := range []string{
-		"savedConfig := savedConfigUnread",
-		"savedConfig = loadSavedDaemonConfig(",
-		"enableAppHosting, savedConfig == savedConfigLoaded, cmd.Flags().Changed)",
-		`DaemonConfigUnread: postgresConnString != "" && savedConfig == savedConfigUnread,`,
-		"savedConfigProbe := newSavedConfigProbe(postgresConnString, ",
-		"dsn, err := resolvePostgresDSN(postgresConnString, ",
-		"DaemonConfigProbe: savedConfigProbe,",
+	var body *ast.BlockStmt
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "runDaemon" {
+			body = fn.Body
+		}
+	}
+	if body == nil {
+		t.Fatal("daemon.go no longer declares runDaemon")
+	}
+
+	assigns := map[string][]string{} // left side -> every right side
+	fields := map[string]string{}    // server.DualServerConfig field -> value
+	var recoveryCalls [][]string     // arguments of each recovery-writer call
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for i, lhs := range n.Lhs {
+				rhs := n.Rhs[0] // one call can fill several names
+				if len(n.Rhs) == len(n.Lhs) {
+					rhs = n.Rhs[i]
+				}
+				name := types.ExprString(lhs)
+				assigns[name] = append(assigns[name], types.ExprString(rhs))
+			}
+		case *ast.CompositeLit:
+			if n.Type == nil || types.ExprString(n.Type) != "server.DualServerConfig" {
+				return true
+			}
+			for _, elt := range n.Elts {
+				if kv, ok := elt.(*ast.KeyValueExpr); ok {
+					fields[types.ExprString(kv.Key)] = types.ExprString(kv.Value)
+				}
+			}
+		case *ast.CallExpr:
+			if types.ExprString(n.Fun) == "saveRecoveryConfigToPersistentStorage" {
+				var args []string
+				for _, arg := range n.Args {
+					args = append(args, types.ExprString(arg))
+				}
+				recoveryCalls = append(recoveryCalls, args)
+			}
+		}
+		return true
+	})
+
+	// The state starts unread and only the loader may change it.
+	wantState := []string{"savedConfigUnread", "loadSavedDaemonConfig(context.Background(), cs, cmd.Flags().Changed, &baseDomainSrc)"}
+	if got := assigns["savedConfig"]; !slices.Equal(got, wantState) {
+		t.Errorf("savedConfig is assigned %q, want %q", got, wantState)
+	}
+	for field, want := range map[string]string{
+		"DaemonConfigUnread": `postgresConnString != "" && savedConfig == savedConfigUnread`,
+		"DaemonConfigProbe":  "savedConfigProbe",
 	} {
-		if !strings.Contains(code, want) {
-			t.Errorf("daemon.go no longer contains %q", want)
+		if got := fields[field]; got != want {
+			t.Errorf("DualServerConfig.%s = %q, want %q", field, got, want)
+		}
+	}
+	wantRecovery := []string{"networkSubnet", "baseDomain", "caddyAdminURL", "jwtSecretFile",
+		"enableAppHosting", "savedConfig == savedConfigLoaded", "cmd.Flags().Changed"}
+	if len(recoveryCalls) != 1 || !slices.Equal(recoveryCalls[0], wantRecovery) {
+		t.Errorf("saveRecoveryConfigToPersistentStorage calls = %q, want one with %q", recoveryCalls, wantRecovery)
+	}
+	for name, prefix := range map[string]string{
+		"savedConfigProbe": "newSavedConfigProbe(postgresConnString, ",
+		"dsn":              "resolvePostgresDSN(postgresConnString, ",
+	} {
+		if !slices.ContainsFunc(assigns[name], func(rhs string) bool { return strings.HasPrefix(rhs, prefix) }) {
+			t.Errorf("%s is assigned %q, want a call starting %q", name, assigns[name], prefix)
 		}
 	}
 }
