@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -41,5 +42,12 @@ func TestGatewayModelListError_NamesNoAddress(t *testing.T) {
 	got := gatewayModelListError("acmeai", "user:alice", err).Error()
 	if strings.Contains(got, "203.0.113.9") || !strings.Contains(got, "could not connect") {
 		t.Errorf("error = %q, want the kind of failure and no address", got)
+	}
+	for _, code := range []int{401, 429, 502} {
+		err := &modelgateway.UpstreamStatusError{Provider: "acmeai", StatusCode: code, Body: "no backend at 203.0.113.9:8080"}
+		got := gatewayModelListError("acmeai", "user:alice", err).Error()
+		if strings.Contains(got, "203.0.113.9") || !strings.Contains(got, strconv.Itoa(code)) {
+			t.Errorf("status %d: error = %q, want the status and not the provider's text", code, got)
+		}
 	}
 }

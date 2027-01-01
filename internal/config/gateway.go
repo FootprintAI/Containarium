@@ -19,7 +19,7 @@ const (
 	EnvGatewayRevocationFailClosed = "CONTAINARIUM_GATEWAY_REVOCATION_FAIL_CLOSED"
 
 	// EnvGatewayRestrictRegistered ("1") limits every provider registered through
-	// <NAME>_UPSTREAM_URL to the OpenAI-compatible model calls under /v1. Unset
+	// <NAME>_UPSTREAM_URL to the OpenAI-compatible model calls. Unset
 	// forwards every path of such a provider with the real key.
 	EnvGatewayRestrictRegistered = "CONTAINARIUM_GATEWAY_RESTRICT_REGISTERED"
 
