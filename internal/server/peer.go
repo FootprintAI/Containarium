@@ -1125,6 +1125,11 @@ func (p *PeerPool) Get(id string) *PeerClient {
 type UnreachablePeer struct {
 	BackendID string
 	Reason    string
+
+	// AnsweredStatus is the HTTP status of a peer that answered
+	// FindContainerPeer's list with a server error, or 0 when the peer gave
+	// no answer.
+	AnsweredStatus int
 }
 
 // ListContainers fans out to all healthy peers and returns the merged
@@ -1760,14 +1765,17 @@ func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, 
 		containers, code, err := peer.fetchContainersStatus(authToken)
 		// A 4xx still reads as an empty list; see fetchContainers for why a
 		// peer that answers 401 must not count as unreachable.
+		answered := 0
 		if err == nil && code >= http.StatusInternalServerError {
+			answered = code
 			err = fmt.Errorf("answered with status %d", code)
 		}
 		if err != nil {
 			log.Printf("[FindContainerPeer] peer %s container list failed: %v", peer.ID, err)
 			unreachable = append(unreachable, UnreachablePeer{
-				BackendID: peer.ID,
-				Reason:    fmt.Sprintf("peer fetch failed: %v", err),
+				BackendID:      peer.ID,
+				Reason:         fmt.Sprintf("peer fetch failed: %v", err),
+				AnsweredStatus: answered,
 			})
 			continue
 		}
@@ -1832,13 +1840,21 @@ func isDiscoveredPeer(id string) bool {
 
 // PeerTerminalURL implements gateway.PeerTerminalProxy.
 // It checks if a container lives on a peer and returns the WebSocket URL for its terminal.
-// Returns ("", nil) if the container is not on any peer (i.e., it's local).
+// Returns ("", nil) if no peer lists the container (i.e., it's left to this
+// daemon). A peer that answered its list with an error does not change that; a
+// peer that gave no answer is an error.
 func (pp *PeerPool) PeerTerminalURL(username, authToken string) (string, error) {
 	peer, unreachable := pp.FindContainerPeer(username, authToken)
 	if peer == nil {
-		if len(unreachable) > 0 {
+		var silent []UnreachablePeer
+		for _, u := range unreachable {
+			if u.AnsweredStatus == 0 {
+				silent = append(silent, u)
+			}
+		}
+		if len(silent) > 0 {
 			return "", fmt.Errorf("cannot open terminal for %q: %d backend(s) unreachable (%s)",
-				username, len(unreachable), unreachable[0].Reason)
+				username, len(silent), silent[0].Reason)
 		}
 		return "", nil
 	}
