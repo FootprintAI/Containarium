@@ -84,12 +84,9 @@ func (s *SecurityServer) ListClamavReports(ctx context.Context, req *pb.ListClam
 	}
 
 	// Merge reports from peers
-	if s.peerPool != nil {
-		authToken := extractAuthToken(ctx)
-		peerReports := s.fetchPeerReports(authToken, req)
-		reports = append(reports, peerReports...)
-		totalCount += int32(len(peerReports)) // #nosec G115 -- value bounded by container/scan count
-	}
+	peerReports := s.fetchPeerReports(ctx, req)
+	reports = append(reports, peerReports...)
+	totalCount += int32(len(peerReports)) // #nosec G115 -- value bounded by container/scan count
 
 	return &pb.ListClamavReportsResponse{
 		Reports:    reports,
@@ -97,8 +94,13 @@ func (s *SecurityServer) ListClamavReports(ctx context.Context, req *pb.ListClam
 	}, nil
 }
 
-// fetchPeerReports fetches ClamAV reports from all peers in parallel.
-func (s *SecurityServer) fetchPeerReports(authToken string, req *pb.ListClamavReportsRequest) []*pb.ClamavReport {
+// fetchPeerReports fetches ClamAV reports from all peers in parallel. None when a
+// peer is asking: it wants this daemon's own reports only (#4869).
+func (s *SecurityServer) fetchPeerReports(ctx context.Context, req *pb.ListClamavReportsRequest) []*pb.ClamavReport {
+	if s.peerPool == nil || isPeerFetch(ctx) {
+		return nil
+	}
+	authToken := extractAuthToken(ctx)
 	peers := s.peerPool.Peers()
 	if len(peers) == 0 {
 		return nil
@@ -217,14 +219,11 @@ func (s *SecurityServer) GetClamavSummary(ctx context.Context, req *pb.GetClamav
 	}
 
 	// Fetch and merge peer security summaries (federated scanning)
-	if s.peerPool != nil {
-		authToken := extractAuthToken(ctx)
-		peerSummaries, peerClean, peerInfected, peerNever := s.fetchPeerSummaries(authToken)
-		summaries = append(summaries, peerSummaries...)
-		cleanCount += peerClean
-		infectedCount += peerInfected
-		neverScanned += peerNever
-	}
+	peerSummaries, peerClean, peerInfected, peerNever := s.fetchPeerSummaries(ctx)
+	summaries = append(summaries, peerSummaries...)
+	cleanCount += peerClean
+	infectedCount += peerInfected
+	neverScanned += peerNever
 
 	return &pb.GetClamavSummaryResponse{
 		Containers:             summaries,
@@ -237,8 +236,13 @@ func (s *SecurityServer) GetClamavSummary(ctx context.Context, req *pb.GetClamav
 }
 
 // fetchPeerSummaries fetches ClamAV summaries from all peers in parallel.
-// Returns merged summaries and aggregate counts.
-func (s *SecurityServer) fetchPeerSummaries(authToken string) (summaries []*pb.ClamavContainerSummary, clean, infected, never int32) {
+// Returns merged summaries and aggregate counts. None when a peer is asking: it
+// wants this daemon's own summary only (#4869).
+func (s *SecurityServer) fetchPeerSummaries(ctx context.Context) (summaries []*pb.ClamavContainerSummary, clean, infected, never int32) {
+	if s.peerPool == nil || isPeerFetch(ctx) {
+		return
+	}
+	authToken := extractAuthToken(ctx)
 	peers := s.peerPool.Peers()
 	if len(peers) == 0 {
 		return
@@ -452,16 +456,19 @@ func (s *SecurityServer) GetScanStatus(ctx context.Context, req *pb.GetScanStatu
 	}
 
 	// Merge scan status from peers
-	if s.peerPool != nil {
-		authToken := extractAuthToken(ctx)
-		s.mergePeerScanStatus(authToken, resp)
-	}
+	s.mergePeerScanStatus(ctx, resp)
 
 	return resp, nil
 }
 
-// mergePeerScanStatus fetches scan job status from all peers and merges into resp.
-func (s *SecurityServer) mergePeerScanStatus(authToken string, resp *pb.GetScanStatusResponse) {
+// mergePeerScanStatus fetches scan job status from all peers and merges into
+// resp. Nothing is merged when a peer is asking: it wants this daemon's own jobs
+// only (#4869).
+func (s *SecurityServer) mergePeerScanStatus(ctx context.Context, resp *pb.GetScanStatusResponse) {
+	if s.peerPool == nil || isPeerFetch(ctx) {
+		return
+	}
+	authToken := extractAuthToken(ctx)
 	peers := s.peerPool.Peers()
 	if len(peers) == 0 {
 		return

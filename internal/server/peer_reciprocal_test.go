@@ -79,7 +79,7 @@ func (d *reciprocalDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// As the gateway does: identity from the token, then Grpc-Metadata-*
 	// headers under their lowercased name.
-	md, _ := metadata.FromIncomingContext(adminListCtx())
+	md, _ := metadata.FromIncomingContext(auth.ContextWithTestSubject(r.Context(), "admin", auth.RoleAdmin))
 	for h, v := range r.Header {
 		if key, ok := strings.CutPrefix(strings.ToLower(h), "grpc-metadata-"); ok {
 			md.Append(key, v...)
@@ -97,6 +97,12 @@ func (d *reciprocalDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		resp, err = d.s.GetMetrics(ctx, &pb.GetMetricsRequest{})
 	case oneUser:
 		resp, err = d.s.GetMetrics(ctx, &pb.GetMetricsRequest{Username: username})
+	case r.URL.Path == "/v1/containers/alice/start":
+		resp, err = d.s.StartContainer(ctx, &pb.StartContainerRequest{Username: "alice"})
+	case r.URL.Path == "/v1/containers/alice/stop":
+		resp, err = d.s.StopContainer(ctx, &pb.StopContainerRequest{Username: "alice"})
+	case r.URL.Path == "/v1/containers/alice/resize":
+		resp, err = d.s.ResizeContainer(ctx, &pb.ResizeContainerRequest{Username: "alice", Cpu: "2"})
 	default:
 		http.NotFound(w, r)
 		return
@@ -354,4 +360,125 @@ func TestReciprocalPeers_UserMetricsOfASharedBox(t *testing.T) {
 		})
 		wantStrings(t, "requests to the peer", b.takeRequests())
 	})
+}
+
+// #4869: a start, stop or resize that fails here is sent on to the peer that
+// lists the box, once. The peer's own attempt fails too, and it does not send
+// the request back.
+func TestReciprocalPeers_LifecycleIsForwardedOnce(t *testing.T) {
+	admin := auth.ContextWithTestSubject(t.Context(), "admin", auth.RoleAdmin)
+	for _, tc := range []struct {
+		verb string
+		call func(*ContainerServer, context.Context) error
+	}{
+		{"start", func(s *ContainerServer, ctx context.Context) error {
+			_, err := s.StartContainer(ctx, &pb.StartContainerRequest{Username: "alice"})
+			return err
+		}},
+		{"stop", func(s *ContainerServer, ctx context.Context) error {
+			_, err := s.StopContainer(ctx, &pb.StopContainerRequest{Username: "alice"})
+			return err
+		}},
+		{"resize", func(s *ContainerServer, ctx context.Context) error {
+			_, err := s.ResizeContainer(ctx, &pb.ResizeContainerRequest{Username: "alice", Cpu: "2"})
+			return err
+		}},
+	} {
+		t.Run(tc.verb, func(t *testing.T) {
+			// Both daemons list alice's box, and neither can change it.
+			a, b := newReciprocalDaemon(t, "alice"), newReciprocalDaemon(t, "alice")
+			joinReciprocalPeers(t, a, b)
+			for _, d := range []*reciprocalDaemon{a, b} {
+				d.mock.StartContainerFunc = func(string) error { return errors.New("local failure") }
+				d.mock.StopContainerFunc = func(string, bool) error { return errors.New("local failure") }
+				d.mock.SetCPULimitFunc = func(string, string) error { return errors.New("local failure") }
+			}
+
+			// The outcome is not checked: start and stop do not read the
+			// peer's HTTP status.
+			withinDeadline(t, func() { _ = tc.call(a.s, admin) })
+			wantStrings(t, "requests to the peer", b.takeRequests(),
+				"/v1/containers marked", "/v1/containers/alice/"+tc.verb+" marked")
+			wantStrings(t, "requests back", a.takeRequests())
+
+			withinDeadline(t, func() {
+				if err := tc.call(a.s, markedAsPeerFetch(admin)); err == nil || !strings.Contains(err.Error(), "local failure") {
+					t.Errorf("marked %s: %v, want the local error", tc.verb, err)
+				}
+			})
+			wantStrings(t, "requests to the peer for a marked request", b.takeRequests())
+		})
+	}
+}
+
+// System info and the ClamAV reads ask a peer with the marker, and a marked
+// request asks no peer. The handlers need Incus or Postgres for their local
+// part, so this calls the peer part each of them uses.
+func TestReciprocalPeers_SystemInfoAndClamavReads(t *testing.T) {
+	var mu sync.Mutex
+	var requests []string
+	answers := map[string]string{
+		"/v1/system/info":             `{"info":{"hostname":"peer-host"}}`,
+		"/v1/security/clamav-reports": `{"reports":[{"containerName":"bob-container"}]}`,
+		"/v1/security/clamav-summary": `{"containers":[{"containerName":"bob-container"}],"cleanContainers":1}`,
+		"/v1/security/scan-status":    `{"jobs":[{"containerName":"bob-container"}],"pendingCount":1}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen := r.URL.Path
+		if r.Header.Get(peerFetchHeaderOnTheWire) != "" {
+			seen += " marked"
+		}
+		mu.Lock()
+		requests = append(requests, seen)
+		mu.Unlock()
+		_, _ = w.Write([]byte(answers[r.URL.Path]))
+	}))
+	t.Cleanup(srv.Close)
+	takeRequests := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		got := requests
+		requests = nil
+		return got
+	}
+
+	pool := NewPeerPool("backend-a", "", nil, "")
+	peer := peerClientFor(srv)
+	peer.Healthy = true
+	pool.peers[peer.ID] = peer
+	containers := &ContainerServer{peerPool: pool}
+	clamav := &SecurityServer{peerPool: pool}
+
+	for _, tc := range []struct {
+		path string
+		read func(context.Context) int // how many entries came from the peer
+	}{
+		{"/v1/system/info", func(ctx context.Context) int {
+			return len(containers.peerSystemInfos(ctx))
+		}},
+		{"/v1/security/clamav-reports", func(ctx context.Context) int {
+			return len(clamav.fetchPeerReports(ctx, &pb.ListClamavReportsRequest{}))
+		}},
+		{"/v1/security/clamav-summary", func(ctx context.Context) int {
+			summaries, _, _, _ := clamav.fetchPeerSummaries(ctx)
+			return len(summaries)
+		}},
+		{"/v1/security/scan-status", func(ctx context.Context) int {
+			resp := &pb.GetScanStatusResponse{}
+			clamav.mergePeerScanStatus(ctx, resp)
+			return len(resp.Jobs)
+		}},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			if n := tc.read(adminListCtx()); n != 1 {
+				t.Errorf("entries from the peer = %d, want 1", n)
+			}
+			wantStrings(t, "requests to the peer", takeRequests(), tc.path+" marked")
+
+			if n := tc.read(markedAsPeerFetch(adminListCtx())); n != 0 {
+				t.Errorf("entries from the peer for a marked request = %d, want 0", n)
+			}
+			wantStrings(t, "requests to the peer for a marked request", takeRequests())
+		})
+	}
 }

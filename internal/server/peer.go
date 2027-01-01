@@ -1195,11 +1195,11 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 	return all, unreachable
 }
 
-// peerFetchMDKey marks a list or metrics request, for all containers or for one
-// user, that a daemon sends to its peer. The peer answers with its own boxes
-// only: peers that list each other would otherwise ask each other without end
-// (#4869). Any caller can send it, so it may only narrow an answer and never
-// grants access.
+// peerFetchMDKey marks a request that a daemon sends to its peer about the
+// peer's own data: a list, metrics, system info or ClamAV read, or a start, stop
+// or resize of a box the peer has. The peer handles it alone: peers that list
+// each other would otherwise ask each other without end (#4869). Any caller can
+// send it, so it may only narrow what a request reaches and never grants access.
 const peerFetchMDKey = "x-containarium-peer-fetch"
 
 // peerFetchHeader is the HTTP header the peer's gateway turns into
@@ -1431,6 +1431,12 @@ func (pc *PeerClient) forwardRequest(method, path, authToken string, body []byte
 	return pc.forwardRequestCtx(ctx, method, path, authToken, body, header)
 }
 
+// forwardPeerFetch is ForwardRequest with the peer-fetch marker: the peer
+// handles the request alone and does not ask its own peers.
+func (pc *PeerClient) forwardPeerFetch(method, path, authToken string, body []byte) ([]byte, int, error) {
+	return pc.forwardRequest(method, path, authToken, body, http.Header{peerFetchHeader: {"1"}})
+}
+
 // ForwardRequestCtx is ForwardRequest with a caller-supplied context, so a
 // caller with its own (shorter) budget can cancel the in-flight request
 // instead of leaving it running to the fixed default timeout.
@@ -1532,8 +1538,7 @@ func (pc *PeerClient) ForwardGetMetrics(authToken string, username string) ([]by
 	if username != "" {
 		path = fmt.Sprintf("/v1/metrics/%s", username)
 	}
-	header := http.Header{peerFetchHeader: {"1"}}
-	body, status, err := pc.forwardRequest("GET", path, authToken, nil, header)
+	body, status, err := pc.forwardPeerFetch("GET", path, authToken, nil)
 	if err != nil {
 		return nil, fmt.Errorf("forward metrics to %s: %w", pc.ID, err)
 	}
@@ -1613,7 +1618,7 @@ func (pc *PeerClient) refreshCachedInfo() {
 	// Version is not in system info — peers report it separately or we skip it
 }
 
-// ForwardGetSystemInfo fetches system info from a peer.
+// ForwardGetSystemInfo fetches a peer's own system info, without its peers'.
 func (pc *PeerClient) ForwardGetSystemInfo(authToken string) ([]byte, error) {
 	return pc.ForwardGetSystemInfoCtx(context.Background(), authToken)
 }
@@ -1623,7 +1628,8 @@ func (pc *PeerClient) ForwardGetSystemInfo(authToken string) ([]byte, error) {
 func (pc *PeerClient) ForwardGetSystemInfoCtx(ctx context.Context, authToken string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	body, status, err := pc.ForwardRequestCtx(ctx, "GET", "/v1/system/info", authToken, nil)
+	header := http.Header{peerFetchHeader: {"1"}}
+	body, status, err := pc.forwardRequestCtx(ctx, "GET", "/v1/system/info", authToken, nil, header)
 	if err != nil {
 		return nil, fmt.Errorf("forward system-info to %s: %w", pc.ID, err)
 	}
@@ -1635,7 +1641,7 @@ func (pc *PeerClient) ForwardGetSystemInfoCtx(ctx context.Context, authToken str
 
 // ForwardSecuritySummary fetches security summary from a peer.
 func (pc *PeerClient) ForwardSecuritySummary(authToken string) ([]byte, error) {
-	body, status, err := pc.ForwardRequest("GET", "/v1/security/clamav-summary", authToken, nil)
+	body, status, err := pc.forwardPeerFetch("GET", "/v1/security/clamav-summary", authToken, nil)
 	if err != nil {
 		return nil, fmt.Errorf("forward security summary to %s: %w", pc.ID, err)
 	}
@@ -1651,7 +1657,7 @@ func (pc *PeerClient) ForwardSecurityReports(authToken string, queryParams strin
 	if queryParams != "" {
 		path = path + "?" + queryParams
 	}
-	body, status, err := pc.ForwardRequest("GET", path, authToken, nil)
+	body, status, err := pc.forwardPeerFetch("GET", path, authToken, nil)
 	if err != nil {
 		return nil, fmt.Errorf("forward security reports to %s: %w", pc.ID, err)
 	}
@@ -1663,7 +1669,7 @@ func (pc *PeerClient) ForwardSecurityReports(authToken string, queryParams strin
 
 // ForwardScanStatus fetches scan job status from a peer.
 func (pc *PeerClient) ForwardScanStatus(authToken string) ([]byte, error) {
-	body, status, err := pc.ForwardRequest("GET", "/v1/security/scan-status", authToken, nil)
+	body, status, err := pc.forwardPeerFetch("GET", "/v1/security/scan-status", authToken, nil)
 	if err != nil {
 		return nil, fmt.Errorf("forward scan status to %s: %w", pc.ID, err)
 	}
