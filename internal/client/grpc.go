@@ -157,6 +157,29 @@ func (c *GRPCClient) Conn() *grpc.ClientConn {
 	return c.conn
 }
 
+// LocalBackendID returns the backend ID of the daemon itself, "" when it has
+// none (no peers). Admin-only on the daemon.
+func (c *GRPCClient) LocalBackendID() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	resp, err := c.client.ListBackends(ctx, &pb.ListBackendsRequest{})
+	if err != nil {
+		return "", fmt.Errorf("list backends: %w", err)
+	}
+	return localBackendID(resp), nil
+}
+
+// localBackendID picks the daemon's own entry from its backend list.
+func localBackendID(resp *pb.ListBackendsResponse) string {
+	for _, b := range resp.GetBackends() {
+		if b.GetType() == "local" {
+			return b.GetId()
+		}
+	}
+	return ""
+}
+
 // ListContainers lists all containers via gRPC
 func (c *GRPCClient) ListContainers() ([]incus.ContainerInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -564,12 +587,19 @@ func (c *GRPCClient) DeleteContainer(username string, force bool) error {
 // reply, which says whether a forced delete left a newer create in place
 // (#4794).
 func (c *GRPCClient) DeleteContainerWithResponse(username string, force bool) (*pb.DeleteContainerResponse, error) {
+	return c.DeleteContainerOn(username, "", force)
+}
+
+// DeleteContainerOn deletes the user's box on backendID only (#4803); with ""
+// the daemon decides, as DeleteContainerWithResponse.
+func (c *GRPCClient) DeleteContainerOn(username, backendID string, force bool) (*pb.DeleteContainerResponse, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	req := &pb.DeleteContainerRequest{
-		Username: username,
-		Force:    force,
+		Username:  username,
+		Force:     force,
+		BackendId: backendID,
 	}
 
 	resp, err := c.client.DeleteContainer(ctx, req)
@@ -2420,6 +2450,12 @@ func applyProtoLifecycle(info *incus.ContainerInfo, c *pb.Container) {
 	info.ProvisioningWarnings = c.ProvisioningWarnings
 	// Why a failed async create failed (#4250).
 	info.ProvisioningError = c.ProvisioningError
+	info.BackendID = c.BackendId
+	// `prune` skips protected boxes (#284).
+	if c.DeletePolicy == pb.DeletePolicy_DELETE_POLICY_PROTECTED {
+		info.DeletePolicy = incus.DeletePolicyProtected
+	}
+	info.DeletePolicyReported = c.DeletePolicyReported
 }
 
 // QueryTraceEvents reads one page of a session's agent task trace via gRPC

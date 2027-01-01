@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/footprintai/containarium/internal/config"
 	"github.com/footprintai/containarium/internal/modelgateway"
 	"github.com/footprintai/containarium/internal/tokentransport"
 )
@@ -121,6 +122,9 @@ func serve(args []string) {
 		// per-owner key store either, so every call resolves through
 		// ProviderKeys — the multi-owner shape belongs to the daemon.
 		OwnerRevocations: modelgateway.NewMemOwnerRevocations(),
+		// The in-memory stores always answer, so this only refuses a token with
+		// no id to look up.
+		RevocationFailClosed: os.Getenv(config.EnvGatewayRevocationFailClosed) == "1",
 	}
 	adminNote := "revoke disabled (no --admin-token-file)"
 	if *adminTokenFile != "" {

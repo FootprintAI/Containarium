@@ -1263,7 +1263,16 @@ func (c *Client) RefreshSecrets(username string) (*RefreshSecretsResponse, error
 
 // DeleteContainer deletes a container
 func (c *Client) DeleteContainer(username string, force bool) (*DeleteContainerResponse, error) {
+	return c.DeleteContainerOn(username, "", force)
+}
+
+// DeleteContainerOn deletes the user's box on backendID only (#4803); with ""
+// the daemon decides which box is meant.
+func (c *Client) DeleteContainerOn(username, backendID string, force bool) (*DeleteContainerResponse, error) {
 	path := fmt.Sprintf("/v1/containers/%s?force=%v", username, force)
+	if backendID != "" {
+		path += "&backend_id=" + url.QueryEscape(backendID)
+	}
 	respBody, err := c.doRequest("DELETE", path, nil)
 	if err != nil {
 		return nil, err
@@ -1575,8 +1584,13 @@ type UpgradeStatusResponse struct {
 // GetUpgradeStatus polls an upgrade started by TriggerUpgrade. Returns status
 // "unknown" when the id isn't found — e.g. a local self-upgrade restarted the
 // daemon and dropped the job; compare the backend version instead. #354.
-func (c *Client) GetUpgradeStatus(upgradeID string) (*UpgradeStatusResponse, error) {
-	respBody, err := c.doRequest("GET", "/v1/upgrades/"+upgradeID, nil)
+// An empty backendID asks the local daemon; a peer id asks that peer (#4824).
+func (c *Client) GetUpgradeStatus(upgradeID, backendID string) (*UpgradeStatusResponse, error) {
+	path := "/v1/upgrades/" + url.PathEscape(upgradeID)
+	if backendID != "" {
+		path += "?backend_id=" + url.QueryEscape(backendID)
+	}
+	respBody, err := c.doRequest("GET", path, nil)
 	if err != nil {
 		return nil, err
 	}

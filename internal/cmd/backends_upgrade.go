@@ -43,8 +43,8 @@ anyway. See #4767.
 
 The upgrade is asynchronous: on a successful swap the daemon restarts, so this
 command returns an upgrade id immediately. 'containarium backends
-upgrade-status <id>' shows whether an upgrade of the local daemon failed, and
-why. Confirm a successful one with
+upgrade-status <id> [backend-id]' shows whether it failed, and why; give it the
+same backend-id as this command. Confirm a successful one with
 'containarium backends versions' once the daemon is back. See #354.
 
 Requires --server pointing at the daemon's HTTP address.`,
@@ -139,9 +139,13 @@ func runBackendsUpgrade(cmd *cobra.Command, args []string) error {
 	if out.Message != "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", out.Message)
 	}
-	// A peer keeps its own jobs, so this daemon cannot answer for them.
-	if out.Status == "in_progress" && backendID == "" {
-		fmt.Fprintf(cmd.OutOrStdout(), "  Check it with: containarium backends upgrade-status %s%s\n", out.UpgradeID, serverFlagForHint(cmd))
+	if out.Status == "in_progress" {
+		// A peer keeps its own jobs, so the status command has to name it.
+		job := out.UpgradeID
+		if backendID != "" {
+			job += " " + backendID
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "  Check it with: containarium backends upgrade-status %s%s\n", job, serverFlagForHint(cmd))
 	}
 	return nil
 }

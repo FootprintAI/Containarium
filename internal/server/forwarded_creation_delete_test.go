@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -196,7 +197,8 @@ func TestDeleteContainer_OfAListedBoxKeepsTheNewerFailureOnAnotherPeer(t *testin
 	}}})
 
 	createAlice(t, s, "other")
-	joinPeer(t, s.peerPool, peerScript{id: "remote", list: aliceListed}) // listed after the create
+	backdateCreate(s, time.Hour)
+	joinPeer(t, s.peerPool, peerScript{id: "remote", list: aliceCreated(time.Now().Add(-time.Minute))}) // made after the create
 	deleteAliceOK(t, s)
 	joinPeer(t, s.peerPool, peerScript{id: "remote"}) // the deleted box is gone from its list
 

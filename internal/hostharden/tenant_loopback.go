@@ -19,7 +19,9 @@ import (
 const TenantGroup = "containarium-tenants"
 
 // TenantLoopbackUnitPath is the boot unit that re-applies the rule.
-const TenantLoopbackUnitPath = "/etc/systemd/system/containarium-tenant-loopback-block.service"
+const TenantLoopbackUnitPath = "/etc/systemd/system/" + tenantLoopbackUnitName
+
+const tenantLoopbackUnitName = "containarium-tenant-loopback-block.service"
 
 // tenantLoopbackRule rejects connections that a tenant account's own process
 // opens to the host's loopback. A tenant reaches the host's loopback only
@@ -121,8 +123,8 @@ const AccountLockFile = "/var/lock/containarium-useradd.lock"
 // account on the host to the group. The rules go in before the per-account
 // loop so a slow loop never delays them. A metadata rule that cannot be
 // inserted, and IPv6 that is up on lo but cannot be covered, are errors; the
-// rules that went in stay. Idempotent. It is not applied by enrollment: run it on a host you can
-// reach another way if it goes wrong.
+// rules that went in stay. Idempotent. The daemon applies it at start unless
+// the host has opted out (see ApplyTenantLoopbackDefault).
 //
 // xtWait is how long each iptables call waits for the xtables lock, in
 // seconds (DefaultXtablesWait from the command line, BootXtablesWait from
@@ -455,7 +457,20 @@ func InstallTenantLoopbackUnit(containariumBin string) error {
 }
 
 func installTenantLoopbackUnit(run runner, unitPath, containariumBin string) error {
-	unit := fmt.Sprintf(`[Unit]
+	if err := os.WriteFile(unitPath, []byte(tenantLoopbackUnit(containariumBin)), 0o644); err != nil { // #nosec G306 -- a systemd unit is world-readable and holds no secret
+		return fmt.Errorf("write %s: %w", unitPath, err)
+	}
+	if out, err := run("systemctl", "daemon-reload"); err != nil {
+		return fmt.Errorf("systemctl daemon-reload: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	if out, err := run("systemctl", "enable", "--now", tenantLoopbackUnitName); err != nil {
+		return fmt.Errorf("systemctl enable --now: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func tenantLoopbackUnit(containariumBin string) string {
+	return fmt.Sprintf(`[Unit]
 Description=Re-apply the tenant loopback and metadata block after reboot
 Before=ssh.service sshd.service
 After=netfilter-persistent.service firewalld.service ufw.service
@@ -469,14 +484,4 @@ TimeoutStartSec=60
 [Install]
 WantedBy=multi-user.target
 `, containariumBin, BootXtablesWait)
-	if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil { // #nosec G306 -- a systemd unit is world-readable and holds no secret
-		return fmt.Errorf("write %s: %w", unitPath, err)
-	}
-	if out, err := run("systemctl", "daemon-reload"); err != nil {
-		return fmt.Errorf("systemctl daemon-reload: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	if out, err := run("systemctl", "enable", "--now", "containarium-tenant-loopback-block.service"); err != nil {
-		return fmt.Errorf("systemctl enable --now: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
 }

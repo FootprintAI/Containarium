@@ -152,6 +152,20 @@ func openAICompatibleAllowList(prefix string, extraPosts ...string) allowList {
 	return l
 }
 
+// registeredAllowList is the list for a provider registered from the
+// environment when config.EnvGatewayRestrictRegistered is on: the shared
+// OpenAI-compatible calls under /v1, plus the chat and model list calls without
+// it, which a client whose base URL is the bare provider makes (the LibreChat
+// recipe). Other calls without /v1 are left out: a model server can answer them
+// in its own format, which carries no usage the gateway can meter.
+func registeredAllowList() allowList {
+	return append(openAICompatibleAllowList("/v1"),
+		allowRule{http.MethodGet, "/models"},
+		allowRule{http.MethodGet, "/models/" + segModelIDColon},
+		allowRule{http.MethodPost, "/chat/completions"},
+	)
+}
+
 // openAIAllowList is OpenAI's list. Beyond generation and the model list:
 //
 //   - /responses/compact and /responses/input_tokens are generation helpers of

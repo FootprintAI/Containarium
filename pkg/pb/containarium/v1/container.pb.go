@@ -1126,8 +1126,15 @@ type Container struct {
 	// then carries no cause). Read-only; held in memory by the daemon
 	// that ran the create, so a daemon restart forgets it.
 	ProvisioningError string `protobuf:"bytes,37,opt,name=provisioning_error,json=provisioningError,proto3" json:"provisioning_error,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// True when delete_policy is what the box's own backend records, so an
+	// UNSPECIFIED value means "not protected". Set by ListContainers. False
+	// means the server cannot vouch for delete_policy: it predates this field,
+	// or a backend relays the box from another backend, which is never vouched
+	// for. Bulk deletion must not treat such a box of another backend as
+	// unprotected (#4876).
+	DeletePolicyReported bool `protobuf:"varint,38,opt,name=delete_policy_reported,json=deletePolicyReported,proto3" json:"delete_policy_reported,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *Container) Reset() {
@@ -1417,6 +1424,13 @@ func (x *Container) GetProvisioningError() string {
 		return x.ProvisioningError
 	}
 	return ""
+}
+
+func (x *Container) GetDeletePolicyReported() bool {
+	if x != nil {
+		return x.DeletePolicyReported
+	}
+	return false
 }
 
 // ContainerMetrics contains runtime metrics for a container
@@ -2616,7 +2630,15 @@ type DeleteContainerRequest struct {
 	// Username of the container to delete
 	Username string `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
 	// Force delete even if container is running
-	Force         bool `protobuf:"varint,2,opt,name=force,proto3" json:"force,omitempty"`
+	Force bool `protobuf:"varint,2,opt,name=force,proto3" json:"force,omitempty"`
+	// Delete the box on this backend only, and leave a box of the same user on
+	// any other backend. Without it the delete acts on the box a read reports,
+	// and is refused when that cannot be told: when boxes on several backends
+	// could be meant, or when the box left is not the one an earlier delete was
+	// sent to (#4803). A backend that has no box of the user itself, only one on
+	// a peer of its own, is an error. "@self" is the daemon that gets the
+	// request. A daemon that predates the field ignores it.
+	BackendId     string `protobuf:"bytes,3,opt,name=backend_id,json=backendId,proto3" json:"backend_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2663,6 +2685,13 @@ func (x *DeleteContainerRequest) GetForce() bool {
 		return x.Force
 	}
 	return false
+}
+
+func (x *DeleteContainerRequest) GetBackendId() string {
+	if x != nil {
+		return x.BackendId
+	}
+	return ""
 }
 
 // DeleteContainerResponse is the response from deleting a container
@@ -7237,7 +7266,7 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\vmac_address\x18\x02 \x01(\tR\n" +
 	"macAddress\x12\x1c\n" +
 	"\tinterface\x18\x03 \x01(\tR\tinterface\x12\x16\n" +
-	"\x06bridge\x18\x04 \x01(\tR\x06bridge\"\x84\x0e\n" +
+	"\x06bridge\x18\x04 \x01(\tR\x06bridge\"\xba\x0e\n" +
 	"\tContainer\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x125\n" +
@@ -7285,7 +7314,8 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\x10last_stop_reason\x18\" \x01(\x0e2\x1b.containarium.v1.StopReasonR\x0elastStopReason\x122\n" +
 	"\x15ttl_remaining_seconds\x18# \x01(\x03R\x13ttlRemainingSeconds\x123\n" +
 	"\x15provisioning_warnings\x18$ \x03(\tR\x14provisioningWarnings\x12-\n" +
-	"\x12provisioning_error\x18% \x01(\tR\x11provisioningError\x1a9\n" +
+	"\x12provisioning_error\x18% \x01(\tR\x11provisioningError\x124\n" +
+	"\x16delete_policy_reported\x18& \x01(\bR\x14deletePolicyReported\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xcd\x03\n" +
@@ -7393,10 +7423,12 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\x14GetConsoleLogRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\")\n" +
 	"\x15GetConsoleLogResponse\x12\x10\n" +
-	"\x03log\x18\x01 \x01(\tR\x03log\"J\n" +
+	"\x03log\x18\x01 \x01(\tR\x03log\"i\n" +
 	"\x16DeleteContainerRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x14\n" +
-	"\x05force\x18\x02 \x01(\bR\x05force\"\x9d\x01\n" +
+	"\x05force\x18\x02 \x01(\bR\x05force\x12\x1d\n" +
+	"\n" +
+	"backend_id\x18\x03 \x01(\tR\tbackendId\"\x9d\x01\n" +
 	"\x17DeleteContainerResponse\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12%\n" +
 	"\x0econtainer_name\x18\x02 \x01(\tR\rcontainerName\x12A\n" +

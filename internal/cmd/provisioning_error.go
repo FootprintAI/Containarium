@@ -26,6 +26,17 @@ func existsForForce(info *incus.ContainerInfo, err error) (exists, failedCreate 
 	return true, strings.TrimPrefix(info.State, "CONTAINER_STATE_") == "ERROR"
 }
 
+// forceDeleteBackend is the backend `create --force` names in its delete: the
+// one the create is aimed at, when the box it read is there, since that box is
+// the one in the create's way. Otherwise "": the daemon decides, and refuses
+// when it cannot tell which box is meant (#4803).
+func forceDeleteBackend(info *incus.ContainerInfo, target string) string {
+	if info == nil || info.BackendID != target {
+		return ""
+	}
+	return target
+}
+
 // forceReadErr stops `create --force` when the daemon answers the read with
 // Unavailable (503 over REST): it cannot say whether the box exists, so a
 // create could leave the old box beside a new one (#4852). Any other read

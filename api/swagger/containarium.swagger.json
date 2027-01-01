@@ -3430,7 +3430,7 @@
       },
       "delete": {
         "summary": "Delete a container",
-        "description": "Permanently deletes a container. Use force=true query parameter to delete running containers.",
+        "description": "Permanently deletes a container. Use force=true query parameter to delete running containers. When the user has a box on more than one backend and the daemon cannot tell which is meant, nothing is deleted and the error names the backends; set backend_id to choose one.",
         "operationId": "ContainerService_DeleteContainer",
         "responses": {
           "200": {
@@ -3460,6 +3460,13 @@
             "in": "query",
             "required": false,
             "type": "boolean"
+          },
+          {
+            "name": "backendId",
+            "description": "Delete the box on this backend only, and leave a box of the same user on\nany other backend. Without it the delete acts on the box a read reports,\nand is refused when that cannot be told: when boxes on several backends\ncould be meant, or when the box left is not the one an earlier delete was\nsent to (#4803). A backend that has no box of the user itself, only one on\na peer of its own, is an error. \"@self\" is the daemon that gets the\nrequest. A daemon that predates the field ignores it.",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -11037,7 +11044,7 @@
     "/v1/upgrades/{upgradeId}": {
       "get": {
         "summary": "Poll upgrade status",
-        "description": "Returns the status of an upgrade started by TriggerUpgrade. Note: a local self-upgrade restarts the daemon and drops job state, returning 'unknown' afterward; compare the backend version in ListBackends to confirm.",
+        "description": "Returns the status of an upgrade started by TriggerUpgrade. Note: a local self-upgrade restarts the daemon and drops job state, returning 'unknown' afterward; compare the backend version in ListBackends to confirm. For an upgrade of a peer, set backend_id to that peer: the poll is forwarded to it.",
         "operationId": "ContainerService_GetUpgradeStatus",
         "responses": {
           "200": {
@@ -11058,6 +11065,13 @@
             "name": "upgradeId",
             "in": "path",
             "required": true,
+            "type": "string"
+          },
+          {
+            "name": "backendId",
+            "description": "Backend that runs the upgrade: the backend_id given to TriggerUpgrade.\nEmpty = the local daemon; a peer id forwards the poll to that peer, which\nkeeps the job in its own memory. #4824.",
+            "in": "query",
+            "required": false,
             "type": "string"
           }
         ],
@@ -15104,6 +15118,10 @@
         "provisioningError": {
           "type": "string",
           "description": "Why the box's async create failed (#4250): the error the create returned\nwhen it ran synchronously, such as an image pull failure or a refused\nnetwork guard. Set only while state is ERROR after a failed create, on\nthe daemon that ran it and on a daemon that forwarded the create to it.\nEmpty in every other state, to a caller without containers:write (the\nscope a create needs), and from a daemon that predates the field (ERROR\nthen carries no cause). Read-only; held in memory by the daemon\nthat ran the create, so a daemon restart forgets it."
+        },
+        "deletePolicyReported": {
+          "type": "boolean",
+          "description": "True when delete_policy is what the box's own backend records, so an\nUNSPECIFIED value means \"not protected\". Set by ListContainers. False\nmeans the server cannot vouch for delete_policy: it predates this field,\nor a backend relays the box from another backend, which is never vouched\nfor. Bulk deletion must not treat such a box of another backend as\nunprotected (#4876)."
         }
       }
     },

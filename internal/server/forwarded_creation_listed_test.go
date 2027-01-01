@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -265,7 +266,7 @@ func TestGetContainer_NewerFailureOutlivesAnOlderAnswerDuringTheList(t *testing.
 	older := s.nextForwardedCreationSeq()
 	createAlice(t, s, "other")
 	joinPeer(t, s.peerPool, peerScript{id: "remote", list: aliceListed, onList: func() {
-		s.applyForwardedCreation("alice", older, "remote")
+		s.applyForwardedCreation("alice", older, "remote", time.Now())
 	}})
 
 	wantAlice(t, s, pb.ContainerState_CONTAINER_STATE_ERROR, "other", pullFailure)

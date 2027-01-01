@@ -3,13 +3,11 @@ package cmd
 import (
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/client"
 	"github.com/footprintai/containarium/pkg/core/incus"
-	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"github.com/spf13/cobra"
 )
 
@@ -70,7 +68,8 @@ func runGet(cmd *cobra.Command, args []string) error {
 		if info.NetworkTenantSource != "" {
 			fmt.Fprintf(cmd.OutOrStdout(), "Network Tenant: %s (%s)\n", info.Tenant, info.NetworkTenantSource)
 		}
-		printTableFormat(containers, boolToCount(info.State == "Running"), boolToCount(info.State != "Running"), false)
+		running := isContainerRunning(info.State)
+		printTableFormat(containers, boolToCount(running), boolToCount(!running), false)
 		printLifecycle(cmd.OutOrStdout(), info, time.Now())
 		printProvisioningWarnings(cmd.OutOrStdout(), info)
 		printProvisioningError(cmd.OutOrStdout(), info)
@@ -87,7 +86,7 @@ func runGet(cmd *cobra.Command, args []string) error {
 // printLifecycle states the box's TTL, auto-sleep setting and last stop
 // (#3977), each explicitly: a box with none of them says so.
 func printLifecycle(w io.Writer, info *incus.ContainerInfo, now time.Time) {
-	stopped := strings.EqualFold(info.State, "Stopped") || info.State == pb.ContainerState_CONTAINER_STATE_STOPPED.String()
+	stopped := isContainerStopped(info.State)
 	sum := boxlifecycle.Summarize(info.TTLExpiresAt, info.AutoSleepEnabled, info.IdleThresholdMinutes,
 		boxlifecycle.Reported(stopped, info.StopReason), info.StoppedAt, now)
 	_, _ = fmt.Fprintf(w, "TTL: %s\n", sum.TTL)

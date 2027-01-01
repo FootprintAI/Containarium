@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"google.golang.org/grpc/codes"
@@ -72,7 +73,7 @@ func TestGetContainer_OlderBoxAnswersWhenARealPeerNoLongerHasTheNewerOne(t *test
 			s.peerPool, _ = fakePeerWith(t, peerScript{list: aliceListed})
 			joinRealPeer(t, s.peerPool, peer)
 			// As a create sent while "remote" listed the box records it.
-			s.applyForwardedCreation("alice", s.nextForwardedCreationSeq(), "other", "remote")
+			s.applyForwardedCreation("alice", s.nextForwardedCreationSeq(), "other", time.Now(), "remote")
 
 			wantAlice(t, s, pb.ContainerState_CONTAINER_STATE_RUNNING, "remote", "")
 			if got := recordedBackend(s); got != "" {

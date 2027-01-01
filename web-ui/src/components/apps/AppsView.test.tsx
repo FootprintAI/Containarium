@@ -23,6 +23,10 @@ describe('AppsView', () => {
     expect(
       screen.getByText('containarium app deploy myapp --source . --port 3000 --http --server <url> --user <username>'),
     ).toBeInTheDocument();
-    expect(screen.getByText(/CONTAINARIUM_TOKEN or containarium login/)).toBeInTheDocument();
+    expect(screen.getByText(/running box exists/i)).toBeInTheDocument();
+    expect(screen.getByText(/CONTAINARIUM_TOKEN/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/containarium token generate --username <username> --secret-file/),
+    ).toBeInTheDocument();
   });
 });

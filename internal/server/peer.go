@@ -28,6 +28,7 @@ import (
 	"github.com/footprintai/containarium/internal/limitio"
 	metricsPackage "github.com/footprintai/containarium/internal/metrics"
 	"github.com/footprintai/containarium/internal/metrics/cloudexport"
+	"github.com/footprintai/containarium/pkg/core/box"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -1061,7 +1062,10 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 		wg.Add(1)
 		go func(pc *PeerClient) {
 			defer wg.Done()
-			containers, err := pc.fetchContainers(authToken)
+			containers, code, err := pc.fetchContainersStatus(authToken)
+			if err == nil && code != http.StatusOK {
+				err = fmt.Errorf("answered with status %d", code)
+			}
 			if err != nil {
 				log.Printf("[peers] failed to list containers from %s: %v", pc.ID, err)
 				results <- result{peerID: pc.ID, err: err}
@@ -1089,7 +1093,17 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 }
 
 // fetchContainers fetches containers from a single peer.
+//
+// The status is not checked: a JSON error body reads as an empty list. Terminal
+// and ClamAV requests look on the peers before this daemon, so a peer that
+// answers every call with 401 must not fail them.
 func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, error) {
+	containers, _, err := pc.fetchContainersStatus(authToken)
+	return containers, err
+}
+
+// fetchContainersStatus is fetchContainers with the answer's HTTP status.
+func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.ContainerInfo, int, error) {
 	// Addr includes proxy path, e.g. "10.130.0.13:8888/peer/tunnel-node-a-gpu"
 	url := fmt.Sprintf("%s://%s/v1/containers", pc.urlScheme(), pc.address())
 
@@ -1098,21 +1112,23 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
+	asked := time.Now()
 	resp, err := pc.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
+	clock := newPeerClock(asked, time.Now(), resp.Header)
 
 	body, err := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	var data struct {
@@ -1132,16 +1148,21 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 			Labels    map[string]string `json:"labels"`
 			GpuDevice string            `json:"gpuDevice"`
 			BackendID string            `json:"backendId"`
+			// A quoted integer from protojson; json.Number takes a bare one too.
+			CreatedAt json.Number `json:"createdAt"`
 			// A pointer so a peer that predates the field (omits it) is
 			// distinguishable from an explicit false (#2858).
 			PodmanEnabled *bool `json:"podmanEnabled"`
 			// Kept from the box's create (#4200); GetContainer answers a
 			// peer's box from this list.
 			ProvisioningWarnings []string `json:"provisioningWarnings"`
+			// Protection from bulk deletion (#284); `prune` reads it from
+			// this daemon's list.
+			DeletePolicy string `json:"deletePolicy"`
 		} `json:"containers"`
 	}
 	if err := json.Unmarshal(body, &data); err != nil {
-		return nil, fmt.Errorf("parse error: %w", err)
+		return nil, resp.StatusCode, fmt.Errorf("parse error: %w", err)
 	}
 
 	containers := make([]incus.ContainerInfo, 0, len(data.Containers))
@@ -1153,14 +1174,45 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 			state = "Running"
 		case "CONTAINER_STATE_STOPPED":
 			state = "Stopped"
+		case "CONTAINER_STATE_CREATING":
+			state = "Creating"
+		case "CONTAINER_STATE_PROVISIONING":
+			state = "Provisioning"
 		}
 
 		// Absent = an older peer: report true, as every box did before the
 		// flag was recorded.
 		podmanEnabled := c.PodmanEnabled == nil || *c.PodmanEnabled
 
+		deletePolicy := ""
+		if c.DeletePolicy == pb.DeletePolicy_DELETE_POLICY_PROTECTED.String() {
+			deletePolicy = incus.DeletePolicyProtected
+		}
+
+		createdAt, _ := c.CreatedAt.Int64() // 0, "not known", when absent
+		earliest, latest := clock.created(createdAt)
+		relayedFrom := ""
+		// A Kubernetes daemon lists its own boxes that way too, as on "k8s"
+		// (#4874); a relayed box has the relaying daemon's name for its peer.
+		if createdAt == relayedCreatedAt && c.BackendID != string(box.KindK8s) {
+			relayedFrom = c.BackendID
+		}
+
 		containers = append(containers, incus.ContainerInfo{
-			Name:          c.Name,
+			CreatedEarliest: earliest,
+			CreatedLatest:   latest,
+			RelayedFrom:     relayedFrom,
+
+			Name:         c.Name,
+			Username:     c.Username,
+			DeletePolicy: deletePolicy,
+			// Every release that can protect a box sends that for its own.
+			// Never for one it relays, whatever it says: a delete for that
+			// through this daemon lands on the peer's own box of the same
+			// username. Relayed boxes are told apart by the creation time
+			// the peer lists, so keep that if CreatedAt is ever filled here.
+			DeletePolicyReported: relayedFrom == "",
+
 			PodmanEnabled: podmanEnabled,
 			State:         state,
 			IPAddress:     c.Network.IPAddress,
@@ -1174,7 +1226,7 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 			ProvisioningWarnings: incus.BoundProvisioningWarnings(c.ProvisioningWarnings),
 		})
 	}
-	return containers, nil
+	return containers, resp.StatusCode, nil
 }
 
 // ForwardCreateContainer forwards a create container request to a specific peer.
@@ -1537,6 +1589,16 @@ func (pc *PeerClient) ForwardContainerTraffic(authToken string, path string) ([]
 	return body, nil
 }
 
+// listedBoxIsOf reports whether b, as a peer lists it, is username's box. The
+// owner the peer names decides: a Kubernetes daemon calls every user's box
+// "box" (#4879). Only a peer that names no owner is matched by the box's name.
+func listedBoxIsOf(b *incus.ContainerInfo, username string) bool {
+	if b.Username != "" {
+		return b.Username == username
+	}
+	return b.Name == username+"-container"
+}
+
 // FindContainerPeer searches all peers for a container by username.
 // Returns the peer that has it, or nil if not found on any *reachable*
 // peer — paired with the peers that were skipped during the search
@@ -1548,7 +1610,6 @@ func (pc *PeerClient) ForwardContainerTraffic(authToken string, path string) ([]
 // distinction report a container as gone when its backend is merely
 // unreachable right now).
 func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, []UnreachablePeer) {
-	containerName := username + "-container"
 	var unreachable []UnreachablePeer
 	for _, peer := range pp.Peers() {
 		if healthy, _ := pp.HealthOf(peer); !healthy {
@@ -1568,8 +1629,8 @@ func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, 
 			})
 			continue
 		}
-		for _, c := range containers {
-			if c.Name == containerName {
+		for i := range containers {
+			if listedBoxIsOf(&containers[i], username) {
 				return peer, unreachable
 			}
 		}
