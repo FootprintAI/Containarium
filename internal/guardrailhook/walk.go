@@ -25,11 +25,6 @@ type unit struct {
 	// dirty flags every embedded JSON document this unit sits inside, so
 	// each one is re-encoded if, and only if, something in it changed.
 	dirty []*bool
-	// fixed is non-empty for text that is scanned but must not be replaced,
-	// and says what it is. A marker is a string: putting one in place of a
-	// number, or renaming an object key, changes the shape of a tool's
-	// result, and the agent then rejects the whole replacement. See walk.
-	fixed string
 }
 
 func (u *unit) text() string { return strings.Join(u.lines, "\n") }
@@ -58,6 +53,8 @@ type walker struct {
 	units []*unit
 	// skippedBinary counts the images and PDFs passed without a scan.
 	skippedBinary int64
+	// zeroed is set when a number is replaced by 0.
+	zeroed bool
 	// finalizers re-encode embedded JSON documents, innermost first.
 	finalizers []func() error
 }
@@ -79,11 +76,12 @@ func decodeTree(raw []byte) (any, error) {
 // walk collects the units under v. key is the object field v sits in ("" at
 // the root); set replaces v in its parent.
 //
-// Redaction never changes a JSON type or an object's keys in the result's
-// own structure: only string values are replaced there, by strings. A
-// finding in a number or in a key of that structure is recorded and left.
-// Inside an embedded JSON document (a string that holds JSON) both are
-// rewritten, because the container stays the string it was.
+// Redaction never changes a JSON type in the result's own structure: a
+// string is replaced by a string, and a number with a finding by 0. Inside
+// an embedded JSON document (a string that holds JSON) such a number becomes
+// a marker string, because the container stays the string it was. A key with
+// a finding is renamed; if the agent rejects the replacement for that,
+// PostToolBatch stops the turn.
 func (w *walker) walk(v any, key string, set func(any), dirty []*bool) {
 	// Every embedded document adds one flag; the first is the root's.
 	embedded := len(dirty) > 1
@@ -115,7 +113,7 @@ func (w *walker) walk(v any, key string, set func(any), dirty []*bool) {
 			// key's current name.
 			name := k
 			if k != "" {
-				w.units = append(w.units, &unit{lines: []string{k}, fixed: fixedUnless(embedded, "an object key"), set: func(_ int, nk string) {
+				w.units = append(w.units, &unit{lines: []string{k}, set: func(_ int, nk string) {
 					v := t[name]
 					delete(t, name)
 					name = freeKey(t, nk)
@@ -125,9 +123,16 @@ func (w *walker) walk(v any, key string, set func(any), dirty []*bool) {
 			w.walk(t[k], k, func(nv any) { t[name] = nv }, dirty)
 		}
 	case json.Number:
-		// A card or phone number can be a JSON number. Inside an embedded
-		// document it becomes a marker string when redacted.
-		w.units = append(w.units, &unit{lines: []string{t.String()}, fixed: fixedUnless(embedded, "a number"), set: func(_ int, ns string) { set(ns) }, dirty: dirty})
+		// A card or phone number can be a JSON number. A marker is a string,
+		// so outside an embedded document the number becomes 0.
+		w.units = append(w.units, &unit{lines: []string{t.String()}, set: func(_ int, ns string) {
+			if embedded {
+				set(ns)
+				return
+			}
+			w.zeroed = true
+			set(json.Number("0"))
+		}, dirty: dirty})
 	}
 	// Booleans and null carry no text.
 }
@@ -170,13 +175,6 @@ func (w *walker) media(m mediaField, dirty []*bool) (restore func()) {
 			m.holder[k] = s
 		}
 	}
-}
-
-func fixedUnless(embedded bool, what string) string {
-	if embedded {
-		return ""
-	}
-	return what
 }
 
 // freeKey returns k, or k with a numeric suffix when t already has k: two
