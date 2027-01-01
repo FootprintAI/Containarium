@@ -126,7 +126,7 @@ func showSystemInfo() error {
 	running := 0
 	stopped := 0
 	for _, c := range containers {
-		if c.State == "Running" {
+		if isContainerRunning(c.State) {
 			running++
 		} else {
 			stopped++

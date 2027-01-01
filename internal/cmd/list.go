@@ -115,10 +115,10 @@ func runList(cmd *cobra.Command, args []string) error {
 
 		// Filter by state
 		if filterState != "all" {
-			if filterState == "running" && c.State != "Running" {
+			if filterState == "running" && !isContainerRunning(c.State) {
 				continue
 			}
-			if filterState == "stopped" && c.State != "Stopped" {
+			if filterState == "stopped" && !isContainerStopped(c.State) {
 				continue
 			}
 		}
@@ -131,7 +131,7 @@ func runList(cmd *cobra.Command, args []string) error {
 		}
 
 		// Count states
-		if c.State == "Running" {
+		if isContainerRunning(c.State) {
 			runningCount++
 		} else {
 			stoppedCount++
@@ -373,7 +373,7 @@ func printGroupedTableFormat(containers []incus.ContainerInfo, labelKey string, 
 			}
 
 			totalCount++
-			if c.State == "Running" {
+			if isContainerRunning(c.State) {
 				totalRunning++
 			} else {
 				totalStopped++
