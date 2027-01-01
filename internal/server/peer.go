@@ -1739,7 +1739,7 @@ func listedBoxIsOf(b *incus.ContainerInfo, username string) bool {
 // FindContainerPeer searches all peers for a container by username.
 // Returns the peer that has it, or nil if not found on any *reachable*
 // peer — paired with the peers that were skipped during the search
-// (unhealthy, or a failed fetch). A nil peer with a
+// (unhealthy, a failed fetch, or a 5xx answer). A nil peer with a
 // non-empty unreachable list means "might be on one of these, we
 // couldn't check" — a caller must not treat that the same as a
 // definitive "not found on any peer" (#1905, same anti-pattern as
@@ -1757,9 +1757,14 @@ func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, 
 			})
 			continue
 		}
-		containers, err := peer.fetchContainers(authToken)
+		containers, code, err := peer.fetchContainersStatus(authToken)
+		// A 4xx still reads as an empty list; see fetchContainers for why a
+		// peer that answers 401 must not count as unreachable.
+		if err == nil && code >= http.StatusInternalServerError {
+			err = fmt.Errorf("answered with status %d", code)
+		}
 		if err != nil {
-			log.Printf("[FindContainerPeer] peer %s fetchContainers failed: %v", peer.ID, err)
+			log.Printf("[FindContainerPeer] peer %s container list failed: %v", peer.ID, err)
 			unreachable = append(unreachable, UnreachablePeer{
 				BackendID: peer.ID,
 				Reason:    fmt.Sprintf("peer fetch failed: %v", err),

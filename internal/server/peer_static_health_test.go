@@ -10,10 +10,12 @@ import (
 	"time"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
-// staticPeerDaemon is a peer daemon with one box, alice's. Its health answer
-// and its availability can be changed while it runs.
+// staticPeerDaemon is a peer daemon with one box, alice's. Its health answer,
+// its list answer and its availability can be changed while it runs.
 type staticPeerDaemon struct {
 	addr string
 
@@ -21,6 +23,11 @@ type staticPeerDaemon struct {
 	down    bool
 	health  string
 	deleted bool
+
+	// listStatus, when not 0, is the HTTP status of the list answer, and
+	// listError its body.
+	listStatus int
+	listError  string
 }
 
 func newStaticPeerDaemon(t *testing.T) *staticPeerDaemon {
@@ -45,7 +52,7 @@ func (d *staticPeerDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler) // drop the connection without an answer
 	}
 	const alice = `{"name":"alice-container","username":"alice","state":"CONTAINER_STATE_RUNNING"}`
-	body := ""
+	code, body := http.StatusOK, ""
 	switch r.Method + " " + r.URL.Path {
 	case "GET /health":
 		body = d.health
@@ -53,6 +60,9 @@ func (d *staticPeerDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body = `{"containers":[` + alice + `]}`
 		if d.deleted {
 			body = `{"containers":[]}`
+		}
+		if d.listStatus != 0 {
+			code, body = d.listStatus, d.listError
 		}
 	case "GET /v1/containers/alice":
 		body = `{"container":` + alice + `}`
@@ -64,6 +74,7 @@ func (d *staticPeerDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
 	_, _ = w.Write([]byte(body))
 }
 
@@ -156,6 +167,43 @@ func TestStaticPeer_DownIsUnreachableUntilBack(t *testing.T) {
 				t.Errorf("owner = %v, unreachable = %v, want the peer used again", owner, down)
 			}
 		})
+	}
+}
+
+// A healthy peer whose list fails with a 5xx may still have the box, so it is
+// unreachable, not a peer without the box. A 401 stays an empty list: callers
+// that look on the peers first must not fail on it.
+func TestStaticPeer_ListServerErrorIsUnreachable(t *testing.T) {
+	remote := newStaticPeerDaemon(t)
+	s := newFailedCreateHost(t, false).s // has no box of its own
+	s.peerPool = NewPeerPool("local", "", []string{"backend-b=" + remote.addr}, "")
+	s.peerPool.StartDiscovery(t.Context())
+	waitPeerHealth(t, s.peerPool, "backend-b", true)
+
+	remote.set(func(d *staticPeerDaemon) {
+		d.listStatus, d.listError = http.StatusInternalServerError, `{"error":"runtime unavailable"}`
+	})
+	owner, down := s.peerPool.FindContainerPeer("alice", "")
+	if owner != nil {
+		t.Errorf("500: owner = %v, want none", owner.ID)
+	}
+	if len(down) != 1 || down[0].BackendID != "backend-b" {
+		t.Errorf("500: unreachable = %v, want backend-b", down)
+	}
+	_, err := s.StartContainer(asyncCreateCtx(context.Background()), &pb.StartContainerRequest{Username: "alice"})
+	if status.Code(err) != codes.Unavailable {
+		t.Errorf("start: err = %v, want Unavailable", err)
+	}
+	if msg := strings.ToLower(status.Convert(err).Message()); !strings.Contains(msg, "unreachable") || strings.Contains(msg, "not found") {
+		t.Errorf("start: message = %q, want unreachable and not \"not found\"", msg)
+	}
+
+	remote.set(func(d *staticPeerDaemon) {
+		d.listStatus, d.listError = http.StatusUnauthorized, `{"error":"unauthorized"}`
+	})
+	owner, down = s.peerPool.FindContainerPeer("alice", "")
+	if owner != nil || len(down) != 0 {
+		t.Errorf("401: owner = %v, unreachable = %v, want neither", owner, down)
 	}
 }
 
