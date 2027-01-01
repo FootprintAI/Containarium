@@ -36,6 +36,13 @@ Against a daemon with peers: if a create of this user was sent to a backend that
 gives no usable answer, and another backend lists an older box, the delete is
 refused. --force removes that older box only, and prints what was left alone.
 
+When the daemon has no box of the user itself, --force removes nothing when the
+order of two boxes is unclear: another backend lists a box, a create of this user
+was sent to a different one, and it cannot be told which is newer. The error names
+both backends, and --force with --backend-id deletes the box on the one you name.
+This no longer holds once the create's backend answers that the create left
+nothing.
+
 If the user has a box on more than one backend and the daemon cannot tell which
 is meant, nothing is deleted, with or without --force, and the error names the
 backends. The same holds for a box that remains after another one of the user was

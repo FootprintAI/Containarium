@@ -15118,6 +15118,10 @@
         "provisioningError": {
           "type": "string",
           "description": "Why the box's async create failed (#4250): the error the create returned\nwhen it ran synchronously, such as an image pull failure or a refused\nnetwork guard. Set only while state is ERROR after a failed create, on\nthe daemon that ran it and on a daemon that forwarded the create to it.\nEmpty in every other state, to a caller without containers:write (the\nscope a create needs), and from a daemon that predates the field (ERROR\nthen carries no cause). Read-only; held in memory by the daemon\nthat ran the create, so a daemon restart forgets it."
+        },
+        "deletePolicyReported": {
+          "type": "boolean",
+          "description": "True when delete_policy is what the box's own backend records, so an\nUNSPECIFIED value means \"not protected\". Set by ListContainers. False\nmeans the server cannot vouch for delete_policy: it predates this field,\nor a backend relays the box from another backend, which is never vouched\nfor. Bulk deletion must not treat such a box of another backend as\nunprotected (#4876)."
         }
       }
     },
