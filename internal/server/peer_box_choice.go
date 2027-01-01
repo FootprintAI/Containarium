@@ -79,9 +79,10 @@ func (s *ContainerServer) choosePeerBox(authToken, username string, rec *forward
 }
 
 // userBoxes returns the entries for username among those peers list, ordered by
-// backend. The entries of two peers can be one box, as a peer lists the boxes of
-// its own peers too. Backend ids are each daemon's own names, so nothing listed
-// proves it, and they are kept apart.
+// backend. A peer answers a marked list with its own boxes only (peerFetchMDKey),
+// but an older peer may still list the boxes of its own peers, so the entries of
+// two peers can be one box. Backend ids are each daemon's own names, so nothing
+// listed proves it, and they are kept apart.
 func userBoxes(containers []incus.ContainerInfo, username string) []incus.ContainerInfo {
 	var boxes []incus.ContainerInfo
 	for _, c := range containers {

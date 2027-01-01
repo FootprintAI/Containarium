@@ -22,11 +22,21 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 )
 
+// peerFetchHeader marks a request that a daemon sends to its peer (#4869): the
+// peer answers it alone and does not send it on. The same header as on the other
+// calls between peers (internal/server, which this package cannot import).
+const peerFetchHeader = "Grpc-Metadata-X-Containarium-Peer-Fetch"
+
+// isPeerFetch reports whether the request carries the peer-fetch marker.
+func isPeerFetch(r *http.Request) bool {
+	return len(r.Header.Values(peerFetchHeader)) > 0
+}
+
 // PeerTerminalProxy resolves the WebSocket URL for a container on a peer backend.
-// Returns empty string if the container is local or peers are not configured.
 type PeerTerminalProxy interface {
 	// PeerTerminalURL returns the WebSocket proxy URL for a container on a remote peer.
-	// Returns ("", nil) if the container is local.
+	// Returns ("", nil) if no peer has it. It does not look at the boxes of this
+	// daemon, so a caller checks those first.
 	PeerTerminalURL(username, authToken string) (string, error)
 }
 
@@ -268,6 +278,16 @@ func (th *TerminalHandler) SetPeerProxy(proxy PeerTerminalProxy) {
 	th.peerProxy = proxy
 }
 
+// localState reads the state of a box on this daemon. Without an Incus client
+// there is no local box, which is the same not-found error Incus gives.
+func (th *TerminalHandler) localState(containerName string) (*api.InstanceState, error) {
+	if th.incusClient == nil {
+		return nil, api.StatusErrorf(http.StatusNotFound, "no container runtime on this daemon")
+	}
+	state, _, err := th.incusClient.GetInstanceState(containerName)
+	return state, err
+}
+
 // HandleTerminal handles WebSocket connections for container terminal
 func (th *TerminalHandler) HandleTerminal(w http.ResponseWriter, r *http.Request) {
 	// Extract username from URL path: /v1/containers/{username}/terminal
@@ -296,8 +316,12 @@ func (th *TerminalHandler) HandleTerminal(w http.ResponseWriter, r *http.Request
 		asRunUser = b
 	}
 
-	// Check if container is on a peer backend
-	if th.peerProxy != nil {
+	// A box on this daemon is served here, also when it is stopped or a peer
+	// lists the same username. Only "no such box" sends the terminal to a peer:
+	// any other error leaves open whether the box is here. A terminal that a
+	// peer sent is not sent on (#4869).
+	state, stateErr := th.localState(containerName)
+	if th.peerProxy != nil && coreincus.IsNotFound(stateErr) && !isPeerFetch(r) {
 		// Phase 1.5 — read the token from whichever form the
 		// client used (subprotocol > Authorization > legacy
 		// ?token=). The gateway wrapper has already validated
@@ -316,9 +340,8 @@ func (th *TerminalHandler) HandleTerminal(w http.ResponseWriter, r *http.Request
 	}
 
 	// Verify container exists and is running locally
-	state, _, err := th.incusClient.GetInstanceState(containerName)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Container not found: %v", err), http.StatusNotFound)
+	if stateErr != nil {
+		http.Error(w, fmt.Sprintf("Container not found: %v", stateErr), http.StatusNotFound)
 		return
 	}
 
@@ -374,6 +397,7 @@ func (th *TerminalHandler) proxyWebSocket(w http.ResponseWriter, r *http.Request
 	// way ExtractBearerForUpgrade does.
 	peerHeaders := http.Header{}
 	peerHeaders.Set("Sec-WebSocket-Protocol", auth.WSSubprotocolBearer+", "+authToken)
+	peerHeaders.Set(peerFetchHeader, "1")
 
 	// A wss:// peer is dialled with the pool's pinned CA (#3516).
 	dialer := *websocket.DefaultDialer

@@ -3182,8 +3182,8 @@ func (s *ContainerServer) CleanupDisk(ctx context.Context, req *pb.CleanupDiskRe
 
 	message, freedBytes, err := s.manager.CleanupDisk(req.Username)
 	if err != nil {
-		// Try peer
-		if s.peerPool != nil {
+		// Try peer, unless a peer is asking (#4869)
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 			if peer == nil && len(unreachablePeers) > 0 {
@@ -3194,7 +3194,7 @@ func (s *ContainerServer) CleanupDisk(ctx context.Context, req *pb.CleanupDiskRe
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
-				respBody, statusCode, fwdErr := peer.ForwardRequest("POST", fmt.Sprintf("/v1/containers/%s/cleanup-disk", req.Username), authToken, nil)
+				respBody, statusCode, fwdErr := peer.forwardPeerFetch("POST", fmt.Sprintf("/v1/containers/%s/cleanup-disk", req.Username), authToken, nil)
 				if fwdErr != nil {
 					return nil, fmt.Errorf("failed to cleanup disk on peer %s: %w", peer.ID, fwdErr)
 				}
@@ -6243,8 +6243,8 @@ func (s *ContainerServer) AddCollaborator(ctx context.Context, req *pb.AddCollab
 
 	collabMgr := s.loadCollaboratorManager()
 	if collabMgr == nil {
-		// No local collaborator manager — try peer
-		if s.peerPool != nil {
+		// No local collaborator manager — try peer, unless a peer is asking (#4869)
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.OwnerUsername, authToken)
 			if peer == nil && len(unreachablePeers) > 0 {
@@ -6263,7 +6263,7 @@ func (s *ContainerServer) AddCollaborator(ctx context.Context, req *pb.AddCollab
 					"grant_sudo":              req.GrantSudo,
 					"grant_container_runtime": req.GrantContainerRuntime,
 				})
-				respBody, statusCode, fwdErr := peer.ForwardRequest("POST", fmt.Sprintf("/v1/containers/%s/collaborators", req.OwnerUsername), authToken, body)
+				respBody, statusCode, fwdErr := peer.forwardPeerFetch("POST", fmt.Sprintf("/v1/containers/%s/collaborators", req.OwnerUsername), authToken, body)
 				if fwdErr != nil {
 					return nil, fmt.Errorf("failed to add collaborator on peer %s: %w", peer.ID, fwdErr)
 				}
@@ -6320,8 +6320,8 @@ func (s *ContainerServer) RemoveCollaborator(ctx context.Context, req *pb.Remove
 
 	collabMgr := s.loadCollaboratorManager()
 	if collabMgr == nil {
-		// No local collaborator manager — try peer
-		if s.peerPool != nil {
+		// No local collaborator manager — try peer, unless a peer is asking (#4869)
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.OwnerUsername, authToken)
 			if peer == nil && len(unreachablePeers) > 0 {
@@ -6331,7 +6331,7 @@ func (s *ContainerServer) RemoveCollaborator(ctx context.Context, req *pb.Remove
 					req.OwnerUsername, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
-				_, statusCode, fwdErr := peer.ForwardRequest("DELETE", fmt.Sprintf("/v1/containers/%s/collaborators/%s", req.OwnerUsername, req.CollaboratorUsername), authToken, nil)
+				_, statusCode, fwdErr := peer.forwardPeerFetch("DELETE", fmt.Sprintf("/v1/containers/%s/collaborators/%s", req.OwnerUsername, req.CollaboratorUsername), authToken, nil)
 				if fwdErr != nil {
 					return nil, fmt.Errorf("failed to remove collaborator on peer %s: %w", peer.ID, fwdErr)
 				}
@@ -6369,8 +6369,8 @@ func (s *ContainerServer) ListCollaborators(ctx context.Context, req *pb.ListCol
 
 	collabMgr := s.loadCollaboratorManager()
 	if collabMgr == nil {
-		// No local collaborator manager — try peer
-		if s.peerPool != nil {
+		// No local collaborator manager — try peer, unless a peer is asking (#4869)
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.OwnerUsername, authToken)
 			if peer == nil && len(unreachablePeers) > 0 {
@@ -6380,7 +6380,7 @@ func (s *ContainerServer) ListCollaborators(ctx context.Context, req *pb.ListCol
 					req.OwnerUsername, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
-				respBody, statusCode, fwdErr := peer.ForwardRequest("GET", fmt.Sprintf("/v1/containers/%s/collaborators", req.OwnerUsername), authToken, nil)
+				respBody, statusCode, fwdErr := peer.forwardPeerFetch("GET", fmt.Sprintf("/v1/containers/%s/collaborators", req.OwnerUsername), authToken, nil)
 				if fwdErr != nil {
 					return nil, fmt.Errorf("failed to list collaborators on peer %s: %w", peer.ID, fwdErr)
 				}

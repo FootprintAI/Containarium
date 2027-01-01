@@ -81,7 +81,8 @@ func (s *ContainerServer) boxOrder(rec *forwardedCreation, atLoad []string, b *i
 // one, which replaces the create; then an older one, beside which the create is
 // asked for; then the create's own. ok is false when none is listed.
 //
-// A peer also lists the boxes of its own peers, without a creation time. Such
+// A peer answers a marked list with its own boxes only (peerFetchMDKey). An older
+// peer may still list the boxes of its own peers, without a creation time. Such
 // an entry counts only when the backend it came from does not list the box
 // itself, and as the create's own when it came from the create's backend. That
 // goes by names, so a delete does not rely on it (choosePeerDelete).

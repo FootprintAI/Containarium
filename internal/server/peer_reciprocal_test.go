@@ -54,6 +54,14 @@ func newReciprocalDaemon(t *testing.T, tenant string) *reciprocalDaemon {
 	mock.GetContainerMetricsFunc = func(string) (*incus.ContainerMetrics, error) {
 		return &incus.ContainerMetrics{Name: name}, nil
 	}
+	// The mock answers (nil, nil) for a missing box, which the manager takes for
+	// a box that is there. No state is given, so a start and a stop both act.
+	mock.GetContainerFunc = func(asked string) (*incus.ContainerInfo, error) {
+		if asked != name {
+			return nil, fmt.Errorf("%s: not found", asked)
+		}
+		return &incus.ContainerInfo{Name: name}, nil
+	}
 	d := &reciprocalDaemon{s: &ContainerServer{manager: container.NewWithBackend(mock)}, mock: mock}
 	srv := httptest.NewServer(d)
 	t.Cleanup(srv.Close)
@@ -117,7 +125,18 @@ func (d *reciprocalDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var resp proto.Message
 	var err error
 	username, oneUser := strings.CutPrefix(r.URL.Path, "/v1/metrics/")
+	// The box calls that any username is served for: /v1/containers/{owner}/{call}.
+	owner, call, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/containers/"), "/")
 	switch {
+	case r.Method == http.MethodPost && call == "cleanup-disk":
+		resp, err = d.s.CleanupDisk(ctx, &pb.CleanupDiskRequest{Username: owner})
+	case r.Method == http.MethodPost && call == "collaborators":
+		resp, err = d.s.AddCollaborator(ctx, &pb.AddCollaboratorRequest{
+			OwnerUsername: owner, CollaboratorUsername: "dave", SshPublicKeys: []string{"ssh-ed25519 AAAA dave"}})
+	case r.Method == http.MethodDelete && call == "collaborators/dave":
+		resp, err = d.s.RemoveCollaborator(ctx, &pb.RemoveCollaboratorRequest{OwnerUsername: owner, CollaboratorUsername: "dave"})
+	case r.Method == http.MethodGet && call == "collaborators":
+		resp, err = d.s.ListCollaborators(ctx, &pb.ListCollaboratorsRequest{OwnerUsername: owner})
 	case r.URL.Path == "/v1/containers":
 		resp, err = d.s.ListContainers(ctx, &pb.ListContainersRequest{})
 	case r.URL.Path == "/v1/metrics":
@@ -443,6 +462,86 @@ func TestReciprocalPeers_LifecycleIsForwardedOnce(t *testing.T) {
 			wantStrings(t, "requests to the peer for a marked request", b.takeRequests())
 		})
 	}
+}
+
+// #4869: a cleanup or collaborator call for a box on the peer is sent there
+// once, with the marker, and the peer does not ask back. That also holds when
+// both daemons list the box and neither can serve the call, which is where two
+// daemons could otherwise send it to each other without end.
+func TestReciprocalPeers_CleanupAndCollaboratorsAreForwardedOnce(t *testing.T) {
+	admin := auth.ContextWithTestSubject(t.Context(), "admin", auth.RoleAdmin)
+	const notEnabled = "collaborator management not enabled"
+	for _, tc := range []struct {
+		name, path string
+		localErr   string // the answer of a daemon that cannot serve the call
+		peerServes bool   // the peer can serve the call for its own box
+		call       func(*ContainerServer, context.Context) error
+	}{
+		{"cleanup-disk", "/v1/containers/bob/cleanup-disk", "failed to clean up disk", true,
+			func(s *ContainerServer, ctx context.Context) error {
+				_, err := s.CleanupDisk(ctx, &pb.CleanupDiskRequest{Username: "bob"})
+				return err
+			}},
+		{"add collaborator", "/v1/containers/bob/collaborators", notEnabled, false,
+			func(s *ContainerServer, ctx context.Context) error {
+				_, err := s.AddCollaborator(ctx, &pb.AddCollaboratorRequest{
+					OwnerUsername: "bob", CollaboratorUsername: "dave", SshPublicKeys: []string{"ssh-ed25519 AAAA dave"}})
+				return err
+			}},
+		{"remove collaborator", "/v1/containers/bob/collaborators/dave", notEnabled, false,
+			func(s *ContainerServer, ctx context.Context) error {
+				_, err := s.RemoveCollaborator(ctx, &pb.RemoveCollaboratorRequest{OwnerUsername: "bob", CollaboratorUsername: "dave"})
+				return err
+			}},
+		{"list collaborators", "/v1/containers/bob/collaborators", notEnabled, false,
+			func(s *ContainerServer, ctx context.Context) error {
+				_, err := s.ListCollaborators(ctx, &pb.ListCollaboratorsRequest{OwnerUsername: "bob"})
+				return err
+			}},
+	} {
+		// check asks a, whose peer b has bob's box.
+		check := func(t *testing.T, a, b *reciprocalDaemon, peerServes bool) {
+			t.Helper()
+			withinDeadline(t, func() {
+				err := tc.call(a.s, admin)
+				if peerServes && err != nil {
+					t.Errorf("%s: %v", tc.name, err)
+				}
+				if !peerServes && (err == nil || !strings.Contains(err.Error(), "returned status 500")) {
+					t.Errorf("%s: %v, want the peer's status", tc.name, err)
+				}
+			})
+			wantStrings(t, "requests to the peer", b.takeRequests(), "/v1/containers marked", tc.path+" marked")
+			wantStrings(t, "requests back", a.takeRequests())
+
+			withinDeadline(t, func() {
+				if err := tc.call(a.s, markedAsPeerFetch(admin)); err == nil || !strings.Contains(err.Error(), tc.localErr) {
+					t.Errorf("marked %s: %v, want the local error %q", tc.name, err, tc.localErr)
+				}
+			})
+			wantStrings(t, "requests to the peer for a marked request", b.takeRequests())
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := newReciprocalPair(t)
+			check(t, a, b, tc.peerServes)
+		})
+		t.Run(tc.name+" of a shared box", func(t *testing.T) {
+			a, b := newReciprocalDaemon(t, "bob"), newReciprocalDaemon(t, "bob")
+			joinReciprocalPeers(t, a, b)
+			for _, d := range []*reciprocalDaemon{a, b} {
+				d.mock.CleanupDiskFunc = func(string) (string, int64, error) { return "", 0, errors.New("local failure") }
+			}
+			check(t, a, b, false)
+		})
+	}
+
+	t.Run("cleanup-disk of a local box", func(t *testing.T) {
+		a, b := newReciprocalPair(t)
+		if _, err := a.s.CleanupDisk(admin, &pb.CleanupDiskRequest{Username: "alice"}); err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+		wantStrings(t, "requests to the peer", b.takeRequests())
+	})
 }
 
 // #4869: a ClamAV install or scan is sent to the peer that lists the box, once.
