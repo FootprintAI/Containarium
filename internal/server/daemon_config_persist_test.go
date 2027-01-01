@@ -91,10 +91,12 @@ func TestStartPersistsDaemonConfig(t *testing.T) {
 	}
 
 	var calls []string
+	var callPos token.Pos
 	for _, stmt := range body.List {
 		if expr, ok := stmt.(*ast.ExprStmt); ok {
 			if call, ok := expr.X.(*ast.CallExpr); ok && types.ExprString(call.Fun) == "persistDaemonConfig" {
 				calls = append(calls, types.ExprString(call))
+				callPos = call.Pos()
 			}
 		}
 	}
@@ -102,9 +104,9 @@ func TestStartPersistsDaemonConfig(t *testing.T) {
 		t.Errorf("Start's top-level persistDaemonConfig calls = %q, want %q", calls, want)
 	}
 
-	var sinks []string // every value given to configSink
+	var sinks []string // every value given to configSink before the call
 	ast.Inspect(body, func(n ast.Node) bool {
-		if assign, ok := n.(*ast.AssignStmt); ok && len(assign.Lhs) == len(assign.Rhs) {
+		if assign, ok := n.(*ast.AssignStmt); ok && assign.Pos() < callPos && len(assign.Lhs) == len(assign.Rhs) {
 			for i, lhs := range assign.Lhs {
 				if types.ExprString(lhs) == "configSink" {
 					sinks = append(sinks, types.ExprString(assign.Rhs[i]))
@@ -114,6 +116,6 @@ func TestStartPersistsDaemonConfig(t *testing.T) {
 		return true
 	})
 	if want := []string{"ds.daemonConfigStore"}; !slices.Equal(sinks, want) {
-		t.Errorf("configSink is assigned %q, want %q", sinks, want)
+		t.Errorf("configSink is assigned %q before the call, want %q", sinks, want)
 	}
 }

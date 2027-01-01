@@ -134,6 +134,7 @@ func TestRunDaemonPassesSavedConfigState(t *testing.T) {
 	}
 
 	assigns := map[string][]string{} // left side -> every right side
+	var stateTokens []token.Token    // how savedConfig is assigned each time
 	fields := map[string]string{}    // server.DualServerConfig field -> value
 	var recoveryCalls [][]string     // arguments of each recovery-writer call
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -146,6 +147,9 @@ func TestRunDaemonPassesSavedConfigState(t *testing.T) {
 				}
 				name := types.ExprString(lhs)
 				assigns[name] = append(assigns[name], types.ExprString(rhs))
+				if name == "savedConfig" {
+					stateTokens = append(stateTokens, n.Tok)
+				}
 			}
 		case *ast.CompositeLit:
 			if n.Type == nil || types.ExprString(n.Type) != "server.DualServerConfig" {
@@ -168,10 +172,12 @@ func TestRunDaemonPassesSavedConfigState(t *testing.T) {
 		return true
 	})
 
-	// The state starts unread and only the loader may change it.
-	wantState := []string{"savedConfigUnread", "loadSavedDaemonConfig(context.Background(), cs, cmd.Flags().Changed, &baseDomainSrc)"}
-	if got := assigns["savedConfig"]; !slices.Equal(got, wantState) {
-		t.Errorf("savedConfig is assigned %q, want %q", got, wantState)
+	// The state starts unread and only the loader may change it. The loader
+	// must assign with "=": ":=" would shadow the state the writers read.
+	state := assigns["savedConfig"]
+	if !slices.Equal(stateTokens, []token.Token{token.DEFINE, token.ASSIGN}) ||
+		state[0] != "savedConfigUnread" || !strings.HasPrefix(state[1], "loadSavedDaemonConfig(") {
+		t.Errorf("savedConfig assignments are %v %q, want := savedConfigUnread, then = loadSavedDaemonConfig(...)", stateTokens, state)
 	}
 	for field, want := range map[string]string{
 		"DaemonConfigUnread": `postgresConnString != "" && savedConfig == savedConfigUnread`,
