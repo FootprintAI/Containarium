@@ -783,10 +783,12 @@ func waitForContainerReady(getFn func(string) (*incus.ContainerInfo, error), use
 	const pollInterval = 5 * time.Second
 	deadline := time.Now().Add(timeout)
 	lastState := ""
+	var lastErr error
 	fmt.Printf("Waiting for provisioning to finish (timeout %s)...\n", timeout)
 	for {
 		info, err := getFn(username)
 		if err == nil {
+			lastErr = nil
 			state := strings.TrimPrefix(info.State, "CONTAINER_STATE_")
 			if state != lastState {
 				fmt.Printf("  state: %s\n", state)
@@ -803,11 +805,18 @@ func waitForContainerReady(getFn func(string) (*incus.ContainerInfo, error), use
 				}
 				return nil, fmt.Errorf("provisioning failed for %s: daemon reports ERROR (see the daemon log for the cause)", username)
 			}
+		} else {
+			lastErr = err
 		}
 		if time.Now().After(deadline) {
 			// The daemon provisions on its own context (#4236): the box is
 			// not abandoned because this wait ended, so say so and say how
 			// to keep waiting instead of reporting a failure.
+			if lastErr != nil {
+				return nil, fmt.Errorf("%s is still provisioning after %s (last state: %s; last read error: %w); the daemon carries on without this command. "+
+					"Check with 'containarium get %s' until the state is RUNNING, or give a large stack more time with --wait-timeout",
+					username, timeout, lastState, lastErr, username)
+			}
 			return nil, fmt.Errorf("%s is still provisioning after %s (last state: %s); the daemon carries on without this command. "+
 				"Check with 'containarium get %s' until the state is RUNNING, or give a large stack more time with --wait-timeout",
 				username, timeout, lastState, username)
