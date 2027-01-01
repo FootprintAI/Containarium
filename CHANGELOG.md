@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.162.1] - 2027-01-01
+
+
+### Security
+
+- **Removing a collaborator now fails unless the access is confirmed gone** (GHSA-jm77-7fp4-hg8x).
+  It used to report success when the account could not be deleted, for example
+  in a stopped box. The removal now returns an error and stays pending: remove
+  the collaborator again once the box is running. A pending collaborator is not
+  restored by `recover` or `sync-accounts` and cannot be added again until
+  removed. Until the retry succeeds, an account that could not be deleted may
+  still be usable, and the collaborator list still shows them.
+
+### Upgrading
+
+- **Finish pending collaborator removals before rolling back**
+  (GHSA-jm77-7fp4-hg8x). The daemon adds a `removal_pending` column at start.
+  v0.162.0 and older ignore it, so after a rollback a removal that was still
+  pending counts as a collaborator again, and `sync-accounts` can restore the
+  account. Retry the removal until it succeeds before you roll back.
+
 ## [0.162.0] - 2027-01-01
 
 
