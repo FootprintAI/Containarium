@@ -228,8 +228,8 @@ const (
 //
 // environ takes os.Environ()'s "K=V" shape so the scan is testable without
 // touching the process environment. With config.EnvGatewayRestrictRegistered set
-// to "1" in it, every provider returned forwards only the shared
-// OpenAI-compatible calls, with or without /v1 (allow.go). A malformed entry is an error rather than a
+// to "1" in it, every provider returned forwards only the calls in
+// registeredAllowList (allow.go). A malformed entry is an error rather than a
 // silently missing provider: a boxed agent pointed at a provider that didn't
 // register would fail with a confusing 404 from the gateway instead.
 func ProvidersFromEnv(environ []string) (map[string]*Provider, error) {
@@ -261,9 +261,7 @@ func ProvidersFromEnv(environ []string) (map[string]*Provider, error) {
 		}
 		out[name] = NewOpenAICompatibleProvider(name, v)
 		if restrict {
-			// With and without /v1: a client whose base URL is the bare provider
-			// (the LibreChat recipe) calls /chat/completions.
-			out[name].allow = append(openAICompatibleAllowList("/v1"), openAICompatibleAllowList("")...)
+			out[name].allow = registeredAllowList()
 		}
 	}
 	return out, nil
