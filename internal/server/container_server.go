@@ -1859,6 +1859,28 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 					if len(ch.listing) == 1 {
 						s.forgetForwardedCreation(req.Username, fwdRec)
 					}
+				case boxOfCreate:
+					if fwdRec == nil {
+						break
+					}
+					// A failed create can leave a box that its peer, a
+					// Kubernetes one, lists as RUNNING: only that peer's own
+					// answer has the ERROR and its cause (#4879). So the list
+					// entry is used only when that peer has no box, and the
+					// read is an error while that peer cannot answer. The
+					// record stays while another box may exist, for a delete.
+					c, unanswered := s.forwardedCreationState(ctx, req.Username, len(ch.relayed) > 0 || len(ch.unchecked) > 0)
+					if c != nil {
+						return &pb.GetContainerResponse{Container: c}, nil
+					}
+					if unanswered != "" {
+						return nil, status.Errorf(codes.Unavailable, "cannot read the box of user %q: backend %q, which its create was sent to, cannot be reached; try again", req.Username, unanswered)
+					}
+					if ch.box.RelayedFrom != "" {
+						// The create's peer has no box, so this is the one
+						// the relaying peer lists, where a delete now goes.
+						ch.box.BackendID = ch.listing[0]
+					}
 				}
 				st := boxlxc.StatusFromInfo(ch.box)
 				proto := toProtoContainer(&st)

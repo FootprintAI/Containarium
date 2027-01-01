@@ -102,6 +102,11 @@ passwd -d "$USERNAME" >/dev/null 2>&1
 refuse_symlink "/home/$USERNAME"
 chmod 755 "/home/$USERNAME"
 
+# The group the tenant loopback and metadata block names (hostharden.TenantGroup).
+# Joined before any key is installed, so no session starts outside the block.
+groupadd -f containarium-tenants
+usermod -aG containarium-tenants "$USERNAME"
+
 # 3. Setup authorized_keys
 echo "==> Setting up SSH keys..."
 refuse_symlink "/home/$USERNAME/.ssh"

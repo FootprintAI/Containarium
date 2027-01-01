@@ -27,11 +27,13 @@ func TestKind(t *testing.T) {
 
 func TestParseState(t *testing.T) {
 	cases := map[string]pb.ContainerState{
-		"Running": pb.ContainerState_CONTAINER_STATE_RUNNING,
-		"Stopped": pb.ContainerState_CONTAINER_STATE_STOPPED,
-		"Frozen":  pb.ContainerState_CONTAINER_STATE_FROZEN,
-		"":        pb.ContainerState_CONTAINER_STATE_UNSPECIFIED,
-		"weird":   pb.ContainerState_CONTAINER_STATE_UNSPECIFIED,
+		"Running":      pb.ContainerState_CONTAINER_STATE_RUNNING,
+		"Stopped":      pb.ContainerState_CONTAINER_STATE_STOPPED,
+		"Frozen":       pb.ContainerState_CONTAINER_STATE_FROZEN,
+		"Creating":     pb.ContainerState_CONTAINER_STATE_CREATING,
+		"Provisioning": pb.ContainerState_CONTAINER_STATE_PROVISIONING,
+		"":             pb.ContainerState_CONTAINER_STATE_UNSPECIFIED,
+		"weird":        pb.ContainerState_CONTAINER_STATE_UNSPECIFIED,
 	}
 	for in, want := range cases {
 		if got := parseState(in); got != want {

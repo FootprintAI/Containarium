@@ -18,8 +18,10 @@ import (
 func TestListContainers_SaysWhereDeletePolicyIsKnown(t *testing.T) {
 	body, err := protojson.Marshal(&pb.ListContainersResponse{Containers: []*pb.Container{
 		{Name: "peerown-container", CreatedAt: 1_700_000_000},
-		{Name: "relayed-container", CreatedAt: relayedCreatedAt},
-		{Name: "vouched-container", CreatedAt: relayedCreatedAt, DeletePolicyReported: true},
+		{Name: "relayed-container", CreatedAt: relayedCreatedAt, BackendId: "behind"},
+		{Name: "vouched-container", CreatedAt: relayedCreatedAt, BackendId: "behind", DeletePolicyReported: true},
+		// A Kubernetes daemon gives its own boxes no creation time either.
+		{Name: "k8sown-container", CreatedAt: relayedCreatedAt, BackendId: "k8s"},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +50,7 @@ func TestListContainers_SaysWhereDeletePolicyIsKnown(t *testing.T) {
 		"peerown-container": true,
 		"relayed-container": false,
 		"vouched-container": true,
+		"k8sown-container":  true,
 	}
 	for name, reported := range want {
 		if have, listed := got[name]; !listed || have != reported {

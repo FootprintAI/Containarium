@@ -28,6 +28,7 @@ import (
 	"github.com/footprintai/containarium/internal/limitio"
 	metricsPackage "github.com/footprintai/containarium/internal/metrics"
 	"github.com/footprintai/containarium/internal/metrics/cloudexport"
+	"github.com/footprintai/containarium/pkg/core/box"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -1175,6 +1176,10 @@ func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.Container
 			state = "Running"
 		case "CONTAINER_STATE_STOPPED":
 			state = "Stopped"
+		case "CONTAINER_STATE_CREATING":
+			state = "Creating"
+		case "CONTAINER_STATE_PROVISIONING":
+			state = "Provisioning"
 		}
 
 		// Absent = an older peer: report true, as every box did before the
@@ -1189,7 +1194,9 @@ func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.Container
 		createdAt, _ := c.CreatedAt.Int64() // 0, "not known", when absent
 		earliest, latest := clock.created(createdAt)
 		relayedFrom := ""
-		if createdAt == relayedCreatedAt {
+		// A Kubernetes daemon lists its own boxes that way too, as on "k8s"
+		// (#4874); a relayed box has the relaying daemon's name for its peer.
+		if createdAt == relayedCreatedAt && c.BackendID != string(box.KindK8s) {
 			relayedFrom = c.BackendID
 		}
 
@@ -1199,10 +1206,11 @@ func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.Container
 			RelayedFrom:     relayedFrom,
 
 			Name:         c.Name,
+			Username:     c.Username,
 			DeletePolicy: deletePolicy,
 			// Every release that can protect a box sends that for its own.
 			// For one it relays, only a peer that says so has read it.
-			DeletePolicyReported: createdAt != relayedCreatedAt || c.DeletePolicyReported,
+			DeletePolicyReported: relayedFrom == "" || c.DeletePolicyReported,
 
 			PodmanEnabled: podmanEnabled,
 			State:         state,
@@ -1580,6 +1588,16 @@ func (pc *PeerClient) ForwardContainerTraffic(authToken string, path string) ([]
 	return body, nil
 }
 
+// listedBoxIsOf reports whether b, as a peer lists it, is username's box. The
+// owner the peer names decides: a Kubernetes daemon calls every user's box
+// "box" (#4879). Only a peer that names no owner is matched by the box's name.
+func listedBoxIsOf(b *incus.ContainerInfo, username string) bool {
+	if b.Username != "" {
+		return b.Username == username
+	}
+	return b.Name == username+"-container"
+}
+
 // FindContainerPeer searches all peers for a container by username.
 // Returns the peer that has it, or nil if not found on any *reachable*
 // peer — paired with the peers that were skipped during the search
@@ -1591,7 +1609,6 @@ func (pc *PeerClient) ForwardContainerTraffic(authToken string, path string) ([]
 // distinction report a container as gone when its backend is merely
 // unreachable right now).
 func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, []UnreachablePeer) {
-	containerName := username + "-container"
 	var unreachable []UnreachablePeer
 	for _, peer := range pp.Peers() {
 		if healthy, _ := pp.HealthOf(peer); !healthy {
@@ -1611,8 +1628,8 @@ func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, 
 			})
 			continue
 		}
-		for _, c := range containers {
-			if c.Name == containerName {
+		for i := range containers {
+			if listedBoxIsOf(&containers[i], username) {
 				return peer, unreachable
 			}
 		}
