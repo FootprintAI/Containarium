@@ -151,9 +151,12 @@ func registryError(op string, err error) error {
 type collaboratorRows struct{ store *collaborator.Store }
 
 func (c collaboratorRows) CollaboratorExists(ctx context.Context, containerName, collaboratorUsername string) (bool, error) {
-	_, err := c.store.Get(ctx, containerName, collaboratorUsername)
+	row, err := c.store.Get(ctx, containerName, collaboratorUsername)
 	if errors.Is(err, collaborator.ErrNotFound) {
 		return false, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return false, err
+	}
+	return !row.RemovalPending, nil
 }

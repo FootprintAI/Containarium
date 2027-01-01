@@ -202,6 +202,10 @@ func syncCollaboratorAccounts(mgr *container.Manager) (restored, skipped, failed
 		}
 
 		for _, c := range collaborators {
+			if c.RemovalPending {
+				skipped++
+				continue
+			}
 			if container.UserExists(c.AccountName) {
 				fmt.Printf("  ✓ Jump server account %s already exists, skipping\n", c.AccountName)
 				skipped++

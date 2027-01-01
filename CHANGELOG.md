@@ -7,6 +7,296 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.162.1] - 2027-01-01
+
+
+### Security
+
+- **Removing a collaborator now fails unless the access is confirmed gone** (GHSA-jm77-7fp4-hg8x).
+  It used to report success when the account could not be deleted, for example
+  in a stopped box. The removal now returns an error and stays pending: remove
+  the collaborator again once the box is running. A pending collaborator is not
+  restored by `recover` or `sync-accounts` and cannot be added again until
+  removed. Until the retry succeeds, an account that could not be deleted may
+  still be usable, and the collaborator list still shows them.
+
+### Upgrading
+
+- **Finish pending collaborator removals before rolling back**
+  (GHSA-jm77-7fp4-hg8x). The daemon adds a `removal_pending` column at start.
+  v0.162.0 and older ignore it, so after a rollback a removal that was still
+  pending counts as a collaborator again, and `sync-accounts` can restore the
+  account. Retry the removal until it succeeds before you roll back.
+
+## [0.162.0] - 2027-01-01
+
+
+### Added
+
+- **`containarium backends upgrade-status <job-id>` shows whether an upgrade failed, and why** (#4797). It exits non-zero
+  for a failed upgrade. `backends upgrade` prints the command for an upgrade of the local daemon.
+- **`containarium delete --backend-id`** (#4803), also on `box delete`, deletes
+  the user's box on that backend and no other. It is `backend_id` in the API and
+  in the MCP `delete_container` tool. `prune` names the backend each matched box
+  was listed on. Upgrade the peers first: a daemon that predates the field
+  ignores it, so naming a backend that itself has peers can delete a box on one
+  of those.
+- **Limit what boxes can reach on a dedicated host** (#4885).
+  `containarium hostharden limit-bridge <bridge> --gateway-port <port>` lets
+  boxes on that bridge reach only DHCP and the model gateway port on the host,
+  and drops their IPv6 to the host and beyond it. Boxes no longer resolve names through the host. Opt-in;
+  `--persist` adds a boot unit and `--remove` undoes it.
+- **Two model gateway options for a self-hosted model server** (#4889).
+  `CONTAINARIUM_GATEWAY_RESTRICT_REGISTERED=1` limits providers registered
+  through `<NAME>_UPSTREAM_URL` to the OpenAI-compatible model calls. `CONTAINARIUM_GATEWAY_REVOCATION_FAIL_CLOSED=1` refuses a call when
+  the gateway cannot check whether its token was revoked. Both are off by default.
+
+### Changed
+
+- **A failed provider call no longer returns the raw connection error** (#4889).
+  The model gateway tells the box what kind of failure it was; the full text,
+  which can include the upstream's address, is in the daemon's log.
+
+### Fixed
+
+- **Automatic rollback also works on another HTTP port** (#4768). The upgrade
+  watchdog always asked port 8080, so an upgrade of a daemon with another
+  `--http-port` was not watched. Both upgrade paths now pass the port the daemon
+  serves, and the watchdog finds the new daemon if the restart moved it to
+  another port. An answer from another program on the port no longer counts. A
+  daemon whose port is only in the saved config opens that port as soon as it
+  has read it, and says there that it is still starting. With `--rest=false` an
+  upgrade is still not watched, and the daemon logs a warning.
+- **The daemon no longer falls back to a fixed PostgreSQL address** (#4769).
+  With no connection string, it uses the host's core PostgreSQL container.
+  When there is none to use, it sends no credentials anywhere: it leaves
+  database-backed features off, logs that `CONTAINARIUM_POSTGRES_URL` or
+  `CONTAINARIUM_POSTGRES_URL_FILE` can be set, and repeats the lookup while it
+  runs, so stores with in-process recovery, such as collaborators, come up
+  without a restart. The Kubernetes runtime is unchanged.
+- **Commands that look up the core PostgreSQL stop after 15 s in total and
+  say why** (#4775). The 15 s timeout applied to each Incus request, and the
+  lookup makes several, so a slow Incus could hold a command far longer. It now
+  bounds the whole lookup, and a timeout reads "timed out after 15s looking up
+  the core PostgreSQL container". A failed Incus call is reported with its own
+  error instead of "no core-postgres container found".
+- **The `app deploy` command shown by `hosting setup` and by the web UI's empty apps page now works** (#4777). Both printed it without `--http`, `--server` or `--user`; they now include them, with `<url>` and `<username>` to fill in, and say that a token for the user or an admin is needed.
+- **Auto-update advice now names the missing key for the sentinel's signature algorithm** (#4782).
+  A host with no sentinel key whose sentinel still signs with HMAC is told to install the shared secret
+  (`CONTAINARIUM_SENTINEL_AUTH_SECRET`), not the ed25519 public key; installing only the public key would make the host
+  refuse those answers.
+- **A create forwarded to another backend no longer lists that backend first.** A slow target delayed
+  the response. The other backends are now listed before the create is sent: the create is reported as
+  soon as it is accepted, and a box that appears after it was sent no longer counts as older than it.
+  (#4790)
+- **A read no longer reports an older box while a newer create's backend
+  gives no usable answer** (#4791). When a user had a box on one peer and a
+  newer create was sent to another that then timed out, answered with an error
+  or disconnected, a read returned the older box, so a poller could take its
+  `RUNNING` to mean the create had finished. The read now fails as
+  unavailable and names the backend.
+- **Reading a box that does not exist answers "not found"** (#4791): HTTP 404
+  (gRPC `NotFound`), where it was HTTP 500 (`Unknown`). `connect` and `code`
+  now say the box was not found, and where they looked. With the Kubernetes
+  Box operator, a box whose Box CR exists is not reported as not found.
+- **`create --force` stops when the daemon cannot say whether the box exists**
+  (#4852). On an "unavailable" answer (HTTP 503) it deletes and creates
+  nothing, where it took any read error to mean there was no box.
+- **`delete --force` removes the older box while a newer create's backend
+  cannot answer** (#4794). When a create of a user was sent to a backend that
+  gives no usable answer, and another backend lists an older box, a delete is
+  still refused and names the backend that did not answer. With `force` it now
+  removes that older box only, and only when the daemon has no box of its own
+  for the user. The newer create is not cancelled and may still have or build a
+  box. The delete reply names that backend in the new field
+  `unconfirmed_create_backend_id`: `delete --force` prints the daemon's
+  message, `create --force` stops without creating, and runner removal reports
+  the runner as not removed.
+- **A release whose startup fails late is rolled back** (#4796). The daemon
+  answers `/health` with 200 while it is still waiting for the core containers
+  and Postgres, and the upgrade watchdog took that for success. If the startup
+  then failed, the bad release stayed installed. `/health` now says
+  `"starting": true` until the startup is finished. The watchdog waits for that,
+  for up to 10 minutes, and accepts the release once it has run on for 15 s. A
+  release that starts slowly, also after one failed attempt, or runs on without
+  Postgres, is kept.
+- **A slow `--github-tag` download is no longer cut off after 5 minutes** (#4797). It now fails only when no data arrives
+  for one minute.
+- **A delete removes the box a read reports when a user has boxes on two
+  backends** (#4803). Once a newer create had finished, a delete could remove
+  the older box on another backend, and a repeated delete reached the other one.
+  Reads and deletes now choose the box by the same rule.
+- **A delete is refused when it is not known which of a user's boxes is meant**
+  (#4803), with or without `force`; the error names the backends and nothing is
+  deleted. This also holds for a box that several peers list, as the daemon
+  cannot prove that it is one box, also when a read can tell which one to
+  report; while a delete sent to another backend is running and for ten minutes
+  after it, unless it was rejected or a create was accepted since; and while the
+  backend the last create went to cannot be reached and the listed box is not
+  known to be older or newer. `create --force` stops in these cases, unless
+  `--backend-id` names the backend of the box it read.
+- **A failed delete on the daemon itself no longer causes a peer's box to be
+  deleted** (#4803), for example of a running box without `force`, or while the
+  daemon cannot reach Incus. The delete returns the daemon's own error. A box
+  whose TTL expired is likewise deleted on the daemon that found it only.
+- **Deleting a box while its create is still in progress cancels that create** (#4806). The box read as
+  `CREATING`, but the delete could be forwarded to another backend and remove a box of the same user there.
+  The delete now stays on this daemon and succeeds even before the instance exists; a box the cancelled
+  create goes on to finish is removed (LXC runtime). If that create fails instead and leaves an instance,
+  delete it again.
+- **`deploy-binary.sh` no longer treats a daemon that is still starting as healthy** (#4812). A `/health` answer with `"starting":true` keeps the script waiting, up to `STARTING_TRIES` (default 300, about 10 minutes). If startup then fails, the previous binary is put back. An answer that omits the field still counts, so an older release can be deployed.
+- **The chat workspace's default preset now attaches the in-box tools (#4813).** They were named under a key LibreChat ignores, so a new chat had no tools. The preset loads a short list (containers, recipes, agent skills and code runs; no delete and no secrets), so that the definitions fit the context LibreChat allows a model it does not know. To offer other tools, edit `CONTAINARIUM_MCP_TOOLS` in the box's `librechat.yaml`. Applies to new deploys.
+- **`audit query` examples now name actions that are recorded** (#4814). The help used `create_container` and `token_revoke`, which nothing writes, so both returned no rows. Box creations are `EVENT_TYPE_CONTAINER_CREATED`; a revocation is the `api_post` row for `/v1/tokens/revoke`.
+- **Standalone app-deploy hints use `token generate` and note the box prerequisite** (#4819). Updated `containarium hosting setup` and the web UI empty state to show `containarium token generate` instead of `containarium login`, along with a runnable `containarium create <username> --ssh-key <path-to-public-key>` prerequisite command.
+- **Token usage is no longer lost on streamed turns that end in a tool call**
+  (#4821). The model gateway now passes on and meters the usage event that
+  OpenAI-compatible servers send after the last chunk. An upstream that sends
+  none and keeps the stream open delays the end of such a turn by up to a second.
+- **A failed upgrade of a peer can now be seen from the CLI, with its reason** (#4824). Give the peer's id to
+  `containarium backends upgrade-status <job-id> <backend-id>`; `backends upgrade <backend-id>` prints that command. The
+  `get_upgrade_status` MCP tool takes `backend_id` too. Before, a job on a peer was always `unknown`.
+- **A box that appears on another backend while a create is being sent no longer
+  hides that create's failure** (#4825). The daemon lists the other backends
+  before it sends a create to one of them, and took a box it did not see there
+  for a newer one: a read stopped reporting the failed create, and a delete
+  removed that box. Such a box is now told apart by its creation time. When that
+  does not settle which is newer, a read keeps reporting the create, and a
+  delete, with `--force` too, removes nothing and names both backends. A delete
+  is also refused when another backend lists such a box a second time from a
+  backend of its own, as that can be another box (#4803). Not
+  covered: a box whose own create was started on that backend first, but which
+  was made only after this create was sent, still counts as newer.
+- **The default-password warning is no longer missing when PostgreSQL is found by a retry** (#4827).
+  The daemon warned that it uses the compiled-in PostgreSQL password only when its first lookup found the core
+  PostgreSQL container. It now logs the same warning, once, when a later lookup finds it.
+- **A delete repeated while a cancelled create is still running no longer reaches another backend** (#4838).
+  The second delete could be forwarded and remove a box of the same user there. It now stays on this daemon
+  and succeeds, as the first one does. If a newer create for the user is still running, on this daemon or
+  being sent to another backend, and there is no box here to delete, the repeated delete fails and says so;
+  try it again once that create has ended. Once a newer create has been accepted, a delete means that box.
+- **On the Kubernetes runtime, a box deleted while its create is in progress is now removed if that create
+  goes on to finish it** (#4840). The delete reported success but the box stayed, because the cleanup did
+  not go through the Kubernetes backend. The box is left if that create fails, or if a newer create for the
+  user on the same daemon is still running or has made a box that was not deleted since. While the removal
+  runs, a new create for the user is refused; try it again.
+- A delete sent after a newer create of the user was accepted on a peer now
+  reaches that box, even while an older create is still running on this
+  daemon. Before, it cancelled the older create, reported success and left the
+  newer box in place. If the older create has already made a box here, the
+  delete removes both. It is refused before anything is removed if the peer gives
+  no usable answer, and fails if the peer then does not remove its box; the same
+  delete sent again finishes there (#4847, #4803).
+- **Submitting a change no longer fails at random on hosts with git 2.54 or
+  later** (#4850). Git's background maintenance could remove a directory from
+  the temporary repository while the daemon was still writing the commit, and
+  the submit failed with `unable to create temporary file`. Maintenance is now
+  off for that repository.
+- **REST client preserves HTTP status when an error response body cannot be read** (#4857). `parseResponse` now returns a `*StatusError` carrying the HTTP status code (while wrapping the underlying read error) even if reading a `>= 400` response body fails, so callers such as `create --force` still stop on `503 Service Unavailable`.
+- **`create --wait` reports the last read error on timeout** (#4858). When `waitForContainerReady` hits its deadline after poll errors, the timeout message now includes and wraps the last read error instead of reporting only an empty state.
+- **`prune --state running|stopped` now works against a daemon** (#4876). It
+  matched nothing when the command talked to a daemon over HTTP or gRPC, and
+  exited with 0. **Scheduled `prune --state stopped --yes` jobs that have been
+  doing nothing will now delete the boxes they match.** Run the same filter
+  with `--dry-run` first.
+- **`prune` now skips protected boxes when it talks to a daemon** (#4876). The
+  clients did not read a box's delete protection, so other filters could delete
+  a protected box.
+- **`prune` skips another backend's box when the daemon does not report its
+  delete protection** (#4876), and lists what it skipped. A daemon older than
+  this release drops the protection of boxes on its peers; upgrade it to prune
+  the boxes on its direct peers. A box that a backend relays from another
+  backend is always skipped, as a delete for it would reach the relaying
+  backend's own box of that name. With a token that may not list backends, such a daemon's boxes that
+  carry a backend ID are all skipped.
+- **Repeating `delete --backend-id` finishes a delete that failed part-way on
+  Kubernetes** (#4878). When the box itself was gone but, for example, one of
+  its Secrets could not be deleted, the repeat answered "not found" and left
+  the rest in place. It now removes what is left, unless a create of that box
+  is in progress. A delete that failed part-way before the upgrade is not
+  recognised: repeat it without `--backend-id` on that daemon. A daemon that
+  runs under a hand-written role, not the chart's, now needs `get` and `patch`
+  on namespaces; without them creates and deletes of boxes fail.
+- **A box on a Kubernetes peer is found when no backend is named** (#4879).
+  Deleting or reading such a box through another daemon answered "not found",
+  because the peers were searched for a box named after the user, and a
+  Kubernetes daemon does not name its boxes that way. The box is now matched by
+  the owner the peer reports, so another user's box never matches. A peer that
+  reports no owner is still searched by name. Start, stop, resize and the other
+  calls that search the peers for a user's box now reach it as well. A box that
+  is still coming up stays in the creating or provisioning state, and a create
+  that failed on the Kubernetes peer reads as failed, with its cause, even when
+  that peer still lists the box as running. While the create's peer cannot be
+  asked, the read is an error and does not report the listed box as running.
+- **A delete no longer removes a box on a third backend while an older create is
+  still running on the daemon** (#4894). This happened when the older create had
+  no box yet and a newer one had been sent to a peer. If the newer create left
+  nothing, the delete now only ends the older one. If the peer has the newer box
+  without listing it, or gives no usable answer, and another backend lists a box,
+  the delete is refused and nothing is ended. The peer also no longer passes such
+  a delete on to a peer of its own. A box known to be newer than both creates is
+  still deleted. A refused delete no longer ends an older create that finishes
+  meanwhile, nor forgets which box is the newer one, and the error for a backend
+  that cannot be listed names it.
+- **CLI state filtering and counts work with daemon responses** (#4904).
+  `containarium list --state running|stopped` and the running/stopped counts in
+  `list`, `info`, and `get` now recognize daemon enum state names
+  (`CONTAINER_STATE_RUNNING` / `CONTAINER_STATE_STOPPED`) over HTTP and gRPC
+  as well as local Incus state names (`Running` / `Stopped`).
+- **Start and stop report a failure on the backend that has the box** (#4909).
+  When the box is on another backend, the daemon passed the call on and ignored
+  that backend's answer, so a refused or failed start or stop was reported as
+  done. The caller now gets an error with that backend's name and reason, and a
+  start that failed no longer counts as a recent start for auto-sleep. When the
+  backend gives no answer, the error says so instead of reporting that the box
+  was not found.
+
+### Security
+
+- **The guardrail hook no longer lets flagged values through as marker-shaped
+  text, numbers or object keys** (GHSA-8jmm-vmw8-mc55). Only a placeholder the
+  hook itself issued is exempt from a finding. In a tool result, a flagged
+  number is now replaced by `0` and a flagged object key by its placeholder.
+- **Tenant accounts can no longer reach the host's loopback or the cloud
+  metadata address over SSH forwarding, by default** (#4828). The block that
+  `hostharden block-tenant-loopback` added as an option is now applied by the
+  daemon at every start.
+- **`hostharden block-tenant-loopback --disable` no longer deletes another
+  group's rule** (#4918). If the `containarium-tenants` group had been deleted,
+  it removed every `OUTPUT` rule of the same shape, whichever group the rule
+  named, and reported success. It now leaves such rules in place, lists them and
+  exits non-zero, so you can remove the right ones by hand.
+
+### Upgrading
+
+- **The tenant loopback and metadata block is now on by default** (#4828). After
+  upgrading, check that tenants can still connect and that `ssh -R` forwards
+  still work. A tenant account's `ssh -L` to the host itself is now refused. To
+  keep a host without the block, create
+  `/etc/containarium/tenant-loopback-block.disabled` before upgrading, or run
+  `containarium hostharden block-tenant-loopback --disable` afterwards. A host
+  on the `iptables-legacy` backend is not covered by the daemon, which logs a
+  `[tenant-block]` warning: run `containarium hostharden block-tenant-loopback
+  --persist` there once. Rolling the daemon back does not remove the block: run
+  `--disable` before you roll back, or see `docs/UPGRADE-AND-ROLLBACK.md`.
+- **Update the CLI and MCP server together with the daemon** (#4862). The delete
+  reply now carries `unconfirmed_create_backend_id`. It is set when a forced
+  delete removed the older box only and left a newer create for the same user in
+  place: that create is not cancelled and may still have or build a box. A CLI or
+  MCP server from v0.161.3 or older ignores the field, so `delete --force` and
+  forced runner removal can report the box removed, and `create --force` goes on
+  to request a replacement beside the newer create instead of stopping.
+- **Check scheduled `prune --state` jobs before upgrading the CLI** (#4876).
+  Against a daemon, `prune --state running|stopped` matched nothing until now.
+  A job such as `prune --state stopped --yes` will start to delete the boxes it
+  matches. Run the same filter with `--dry-run` first.
+- **Kubernetes daemons with a hand-written role need `get` and `patch` on
+  namespaces** (#4878). Without them, creates and deletes of boxes fail.
+
+### Documentation
+
+- **`containarium delete --help` says that `--force` removes nothing when the order
+  of two boxes is unclear** (#4884).
+
 ## [0.161.3] - 2026-12-31
 
 ### Upgrading
