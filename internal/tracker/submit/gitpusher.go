@@ -282,8 +282,8 @@ func commitFiles(ctx context.Context, run gitRunFunc, env []string, repo string,
 // exec.Command can still locate helper binaries git may shell out to;
 // everything else is deliberately explicit rather than inherited.
 //
-// All three of core.hooksPath, transfer.fsckObjects, and the
-// credential's http.extraHeader are delivered the same way — through
+// core.hooksPath, transfer.fsckObjects, maintenance.auto and the
+// credential's http.extraHeader are all delivered the same way — through
 // GIT_CONFIG_COUNT/GIT_CONFIG_KEY_N/GIT_CONFIG_VALUE_N (git >= 2.31,
 // hence the host-git preflight) — rather than mixing environment
 // variables with `-c` argv flags. One delivery mechanism for every
@@ -299,13 +299,19 @@ func hardenedEnv(home, credential string) []string {
 		"GIT_TERMINAL_PROMPT=0",
 		// Never run a transport helper (ext::, fd::) named by a remote URL.
 		"GIT_ALLOW_PROTOCOL=https:http:file",
-		"GIT_CONFIG_COUNT=3",
+		"GIT_CONFIG_COUNT=4",
 		"GIT_CONFIG_KEY_0=core.hooksPath",
 		"GIT_CONFIG_VALUE_0=/dev/null",
 		"GIT_CONFIG_KEY_1=transfer.fsckObjects",
 		"GIT_CONFIG_VALUE_1=true",
 		"GIT_CONFIG_KEY_2=http.extraHeader",
 		"GIT_CONFIG_VALUE_2=" + authHeader(credential),
+		// Fetch otherwise leaves `git maintenance` running in the background.
+		// Since git 2.54 that can repack this repository and delete an empty
+		// objects/xx directory just as a later step creates a file in it
+		// (#4850). The repository is deleted right after the push anyway.
+		"GIT_CONFIG_KEY_3=maintenance.auto",
+		"GIT_CONFIG_VALUE_3=false",
 	}
 	if path, ok := os.LookupEnv("PATH"); ok {
 		env = append(env, "PATH="+path)
