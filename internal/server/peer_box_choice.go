@@ -38,6 +38,8 @@ type peerBoxChoice struct {
 	// not known to be older than the create on record. It can be a box listed
 	// elsewhere, or another one: ids are each daemon's own names.
 	relayed []string
+	// newer: one of the boxes is known to be newer than that create.
+	newer bool
 	// unchecked are the backends that could not be listed.
 	unchecked []UnreachablePeer
 }
@@ -66,12 +68,14 @@ func (s *ContainerServer) choosePeerBox(authToken, username string, rec *forward
 	ch.box, ch.order, ch.candidates = &picked, order, []string{picked.BackendID}
 	for i := range boxes {
 		id := boxes[i].BackendID
+		newer := id != rec.backendID && boxes[i].RelayedFrom == "" && s.boxOrder(rec, atLoad, &boxes[i]) == boxNewer
+		ch.newer = ch.newer || newer
 		switch {
 		case boxes[i].RelayedFrom != "":
 			if !slices.Contains(ch.relayed, id) && !s.olderThanCreate(rec, atLoad, id) {
 				ch.relayed = append(ch.relayed, id)
 			}
-		case order == boxNewer && id != rec.backendID && !slices.Contains(ch.candidates, id) && s.boxOrder(rec, atLoad, &boxes[i]) == boxNewer:
+		case order == boxNewer && newer && !slices.Contains(ch.candidates, id):
 			ch.candidates = append(ch.candidates, id)
 		}
 	}
@@ -104,6 +108,16 @@ type peerDelete struct {
 	// createOnly: no peer lists a box, and the peer is the one a create was
 	// forwarded to (#4535).
 	createOnly bool
+	// newerBox: a box known to be newer than the create on record is listed.
+	newerBox bool
+	// createGone: the peer of the create on record has nothing of it. The record
+	// goes once the delete has succeeded; a refused one leaves it, as the next
+	// needs it to tell a newer box from an older one (#4894).
+	createGone bool
+	// dropRecord, with a refusal: the next delete goes by what is listed, without
+	// the record. Not while an older create runs here, when nothing listed
+	// elsewhere is meant.
+	dropRecord bool
 	// unansweredCreate is set when a forced delete removes an older box without
 	// an answer from the newer create's peer (#4794).
 	unansweredCreate string
@@ -119,7 +133,7 @@ func (s *ContainerServer) choosePeerDelete(ctx context.Context, req *pb.DeleteCo
 	d := peerDelete{unchecked: ch.unchecked}
 	switch {
 	case ch.box != nil:
-		d.backendID = ch.box.BackendID
+		d.backendID, d.newerBox = ch.box.BackendID, ch.newer
 	case rec != nil:
 		// No peer lists it. A create this daemon forwarded may have failed on
 		// the peer it went to, which alone knows, so that peer answers (#4535).
@@ -136,9 +150,10 @@ func (s *ContainerServer) choosePeerDelete(ctx context.Context, req *pb.DeleteCo
 		switch {
 		case gone:
 			// The create left nothing, so a listed box is what a read reports.
-			s.forgetForwardedCreation(req.Username, rec)
+			d.createGone = true
 			if ch.order == boxOfCreate {
 				// Until now a read named the create's backend.
+				d.dropRecord = true
 				return d, status.Errorf(codes.Unavailable, "nothing was deleted for %q: backend %q no longer has its box, and another box is listed on %s; read it again, then try again", req.Username, rec.backendID, quotedList(others))
 			}
 			d.backendID, ch.candidates = others[0], others
@@ -178,11 +193,14 @@ type newerPeerDelete struct {
 	// box, so it is left here only for one made meanwhile.
 	backendID string
 	err       error
-	// createGone: that peer has nothing of the newer create.
-	createGone bool
-	unchecked  []UnreachablePeer
+	// onlyOlder: the newer create left nothing, and no box newer than it is
+	// listed. Ending the older create is then the delete: a read reports that
+	// one, and has not shown a box on another backend (#4894).
+	onlyOlder bool
+	unchecked []UnreachablePeer
 	// withoutBoxHere is where the delete goes when this daemon has no box: as
 	// for any other delete, or to the newer create's peer when none is listed.
+	// With onlyOlder it holds once an earlier delete has ended the older create.
 	withoutBoxHere peerDelete
 	withoutBoxErr  error
 }
@@ -192,14 +210,19 @@ type newerPeerDelete struct {
 // here. An error refuses the delete.
 func (s *ContainerServer) chooseNewerPeerDelete(ctx context.Context, req *pb.DeleteContainerRequest, rec *forwardedCreation, atLoad []string, newerPeer string) (newerPeerDelete, error) {
 	d, err := s.choosePeerDelete(ctx, req, rec, atLoad)
-	if err != nil {
-		return newerPeerDelete{}, err
-	}
-	n := newerPeerDelete{unchecked: d.unchecked, withoutBoxHere: d}
+	n := newerPeerDelete{unchecked: d.unchecked, withoutBoxHere: d, withoutBoxErr: err}
 	c, gone := s.askForwardedCreation(ctx, req.Username, &forwardedCreation{backendID: newerPeer})
 	switch {
+	case gone && !d.newerBox && (err != nil || d.createOnly || d.backendID != newerPeer):
+		// Not when that peer still lists the box: it is asked to delete it.
+		n.onlyOlder = true
+		return n, nil
+	case err != nil:
+		return newerPeerDelete{}, err
 	case gone:
-		n.createGone = true
+		if d.backendID == newerPeer {
+			n.withoutBoxHere.peerReach = ownBackendOnly
+		}
 		return n, nil
 	case c == nil:
 		n.err = status.Errorf(codes.Unavailable, "cannot confirm delete for %q: backend %q, which a newer create was sent to, gave no usable answer: try again, or %s", req.Username, newerPeer, nameBackendHint)
@@ -208,7 +231,16 @@ func (s *ContainerServer) chooseNewerPeerDelete(ctx context.Context, req *pb.Del
 	default:
 		n.backendID = newerPeer
 	}
-	if d.backendID == "" {
+	switch {
+	case d.backendID == newerPeer:
+		// The box meant is that peer's own, not one it lists of a peer of its
+		// own (#4894).
+		n.withoutBoxHere.peerReach = ownBackendOnly
+	case d.backendID != "" && !d.newerBox && d.unansweredCreate == "":
+		// The box listed elsewhere is not the newer create's, which may still
+		// have one: no box here either does not make it the one meant (#4894).
+		return newerPeerDelete{}, n.err
+	case d.backendID == "":
 		// A newer create that has settled leaves no record, so its peer is
 		// asked by name when no list names its box.
 		n.withoutBoxHere, n.withoutBoxErr = peerDelete{backendID: n.backendID, peerReach: ownBackendOnly, unchecked: d.unchecked}, n.err
@@ -219,6 +251,21 @@ func (s *ContainerServer) chooseNewerPeerDelete(ctx context.Context, req *pb.Del
 		}
 	}
 	return n, nil
+}
+
+// cannotConfirmDelete refuses a delete that found no box while unchecked could
+// not be listed. endsHere names this daemon when an older create still runs on
+// it, which a delete of its own box ends.
+func cannotConfirmDelete(username string, unchecked []UnreachablePeer, endsHere string) error {
+	ids := make([]string, len(unchecked))
+	for i, u := range unchecked {
+		ids[i] = u.BackendID
+	}
+	if endsHere == "" {
+		return fmt.Errorf("cannot confirm delete for %q: %d backend(s) unreachable: %q (%q)", username, len(ids), ids, unchecked[0].Reason)
+	}
+	return fmt.Errorf("cannot confirm delete for %q: %d backend(s) unreachable: %q (%q): try again once all answer, or name this daemon, %q, to end only the older create that still runs on it (backend_id in the API and the MCP tool, --backend-id in the CLI)",
+		username, len(ids), ids, unchecked[0].Reason, endsHere)
 }
 
 // moreThanOneBox refuses a delete that several backends' boxes could be meant by.

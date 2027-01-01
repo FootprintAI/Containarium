@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,6 +73,34 @@ func TestDeleteContainer_ARepeatWhileThisDaemonIsDeletingItsBox(t *testing.T) {
 		t.Errorf("first delete: %v", err)
 	}
 	wantSent(t, a, b, 0, 0)
+}
+
+// A delete that is still asking the peers where the box is has removed nothing,
+// so a second one of the same box goes to that box too.
+func TestDeleteContainer_ARepeatWhileThePeersAreAsked(t *testing.T) {
+	h := newHeldCreate(t, nil)
+	var asked atomic.Bool
+	var deletes atomic.Int32
+	h.s.peerPool, _ = fakePeerWith(t, peerScript{id: "a", list: aliceListed,
+		onList: func() {
+			if asked.CompareAndSwap(false, true) {
+				if err := deleteAlice(h.s); err != nil {
+					t.Errorf("second delete: %v", err)
+				}
+			}
+		},
+		onDelete: func() { deletes.Add(1) },
+	})
+
+	if err := deleteAlice(h.s); err != nil {
+		t.Errorf("first delete: %v", err)
+	}
+	if !asked.Load() {
+		t.Error("the peer was never asked for its list")
+	}
+	if n := deletes.Load(); n != 2 {
+		t.Errorf("a was sent %d deletes, want 2", n)
+	}
 }
 
 // A caller that hangs up does not stop the delete, so a repeat finds it.
