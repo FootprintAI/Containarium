@@ -256,6 +256,11 @@ func parseState(s string) pb.ContainerState {
 		return pb.ContainerState_CONTAINER_STATE_STOPPED
 	case "Frozen":
 		return pb.ContainerState_CONTAINER_STATE_FROZEN
+	// Not incus states: a peer's box still coming up.
+	case "Creating":
+		return pb.ContainerState_CONTAINER_STATE_CREATING
+	case "Provisioning":
+		return pb.ContainerState_CONTAINER_STATE_PROVISIONING
 	default:
 		return pb.ContainerState_CONTAINER_STATE_UNSPECIFIED
 	}

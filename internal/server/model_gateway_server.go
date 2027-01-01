@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -447,16 +448,21 @@ func gatewayModelListError(provider, keyOwner string, err error) error {
 	}
 	var upstream *modelgateway.UpstreamStatusError
 	if errors.As(err, &upstream) {
+		// The provider's answer can hold anything, a proxy's error page that
+		// names its backend included: log it, return the status only.
+		log.Printf("model-gateway: listing %s models for %q failed: %v", provider, keyOwner, upstream)
 		switch upstream.StatusCode {
 		case 401, 403:
 			return status.Errorf(codes.FailedPrecondition,
 				"the %s key registered for %s was rejected upstream (%d)", provider, keyOwner, upstream.StatusCode)
 		case 429:
-			return status.Errorf(codes.ResourceExhausted, "%v", upstream)
+			return status.Errorf(codes.ResourceExhausted, "listing %s models failed: the provider returned %d", provider, upstream.StatusCode)
 		}
-		return status.Errorf(codes.Unavailable, "%v", upstream)
+		return status.Errorf(codes.Unavailable, "listing %s models failed: the provider returned %d", provider, upstream.StatusCode)
 	}
-	return status.Errorf(codes.Unavailable, "listing %s models failed: %v", provider, err)
+	// err can name the upstream's address: it goes to the log, not to the caller.
+	log.Printf("model-gateway: listing %s models for %q failed: %v", provider, keyOwner, err)
+	return status.Errorf(codes.Unavailable, "listing %s models failed: %s", provider, modelgateway.UpstreamFailureText(err))
 }
 
 // gatewayBoxNameSuffix is the `<username>-container` convention box names follow.

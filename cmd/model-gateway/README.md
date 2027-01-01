@@ -102,8 +102,14 @@ with it.
   not feed the anomaly score. Nothing alerts on refusals.
 - To forward another call, add it to the provider's list in
   `internal/modelgateway/allow.go`.
-- A provider registered at runtime through `<NAME>_UPSTREAM_URL` has no list:
-  everything under its prefix is forwarded. That holds even when its upstream
+- A provider registered at runtime through `<NAME>_UPSTREAM_URL` has no list by
+  default: everything under its prefix is forwarded.
+  `CONTAINARIUM_GATEWAY_RESTRICT_REGISTERED=1` limits every such provider to
+  `GET /v1/models` and `/v1/models/<id>`, and `POST /v1/chat/completions`,
+  `/v1/completions`, `/v1/embeddings` and `/v1/responses`. The model list and
+  `/chat/completions` also work without `/v1`. Set it for a model server you run
+  yourself, whose other paths manage the server. The default holds even when its
+  upstream
   is a built-in provider's host, so registering `https://api.openai.com` under
   another name forwards every call on that key.
 - The list applies to every token for a built-in provider, including a token
@@ -148,6 +154,13 @@ refused. A socket carries the same `response.create` payloads as
 `POST /v1/responses` (stored responses and `previous_response_id` included) in
 frames the gateway's metering and inbound scan do not read, so it is not
 forwarded. A Codex CLI that prefers the socket must fall back to HTTP.
+
+### When revocation cannot be checked
+
+By default a call is allowed, with a warning in the log, when the revocation
+store does not answer. `CONTAINARIUM_GATEWAY_REVOCATION_FAIL_CLOSED=1` refuses
+it instead, with a `503` and `Retry-After`. It also refuses when there is no
+store at all, so on a daemon without Postgres it stops every model call.
 
 ### Revoking a token
 

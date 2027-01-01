@@ -526,6 +526,10 @@ func (s *Server) registerTools() {
 						"type":        "boolean",
 						"description": "Force delete even if container is running (default: false)",
 					},
+					"backend_id": map[string]interface{}{
+						"type":        "string",
+						"description": "Delete the box on this backend only. Needed when the user has a box on more than one backend and the delete is refused; the error names them. Ask the user which one is meant rather than choosing",
+					},
 				},
 				"required": []string{"username"},
 			},
@@ -652,13 +656,17 @@ func (s *Server) registerTools() {
 		},
 		{
 			Name:        "get_upgrade_status",
-			Description: "Poll an upgrade started by upgrade_backend. Returns the status (in_progress, completed, failed, noop, unknown), the version at trigger time, and any error. Note: a successful LOCAL upgrade restarts the daemon and drops the job, so this returns 'unknown' afterward — compare the backend version in list_backends to confirm.",
+			Description: "Poll an upgrade started by upgrade_backend. Returns the status (in_progress, completed, failed, noop, unknown), the version at trigger time, and any error. For an upgrade of a peer, pass the same backend_id as to upgrade_backend. Note: a successful upgrade restarts the daemon and drops the job, so this returns 'unknown' afterward — compare the backend version in list_backends to confirm.",
 			InputSchema: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
 					"upgrade_id": map[string]interface{}{
 						"type":        "string",
 						"description": "Upgrade id returned by upgrade_backend.",
+					},
+					"backend_id": map[string]interface{}{
+						"type":        "string",
+						"description": "Backend that runs the upgrade, as passed to upgrade_backend. Empty = the local/primary daemon.",
 					},
 				},
 				"required": []string{"upgrade_id"},
@@ -2863,6 +2871,13 @@ func handleDeleteContainer(client API, args map[string]interface{}) (string, err
 	}
 
 	force := getBoolArg(args, "force", false)
+	onBackend := ""
+	if v, given := args["backend_id"]; given {
+		// Dropping it would let the daemon choose the box.
+		if onBackend, ok = v.(string); !ok {
+			return "", fmt.Errorf("backend_id must be a string; nothing was deleted")
+		}
+	}
 
 	// Best-effort: capture WHERE the box ran before deleting, so the
 	// confirmation states which backend/pool it was removed from. The delete
@@ -2872,8 +2887,12 @@ func handleDeleteContainer(client API, args map[string]interface{}) (string, err
 	if info, gerr := client.GetContainer(username); gerr == nil && info != nil {
 		backend, pool = info.Container.BackendID, info.Container.Pool
 	}
+	if onBackend != "" && backend != onBackend {
+		// The read answered another box of the user than the one named.
+		backend, pool = onBackend, ""
+	}
 
-	resp, err := client.DeleteContainer(username, force)
+	resp, err := client.DeleteContainerOn(username, onBackend, force)
 	if err != nil {
 		return "", fmt.Errorf("failed to delete container: %w", err)
 	}
@@ -3102,7 +3121,8 @@ func handleGetUpgradeStatus(client API, args map[string]interface{}) (string, er
 	if upgradeID == "" {
 		return "", fmt.Errorf("upgrade_id is required")
 	}
-	resp, err := client.GetUpgradeStatus(upgradeID)
+	backendID, _ := args["backend_id"].(string)
+	resp, err := client.GetUpgradeStatus(upgradeID, backendID)
 	if err != nil {
 		return "", fmt.Errorf("failed to get upgrade status: %w", err)
 	}
@@ -3120,7 +3140,7 @@ func handleGetUpgradeStatus(client API, args map[string]interface{}) (string, er
 		result += fmt.Sprintf("Error:    %s\n", resp.Error)
 	}
 	if resp.Status == "unknown" {
-		result += "\n(unknown id — if you just triggered a local upgrade, the daemon restarted and dropped the job; confirm via list_backends.)\n"
+		result += "\n(unknown id — if the upgrade succeeded, the daemon restarted and dropped the job; confirm via list_backends. A job on a peer is found only with its backend_id.)\n"
 	}
 	return result, nil
 }

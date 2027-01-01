@@ -5,8 +5,13 @@ package server
 import (
 	"bytes"
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"log"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -63,5 +68,54 @@ func TestPersistDaemonConfig(t *testing.T) {
 				t.Errorf("log = %q, want it to contain %q", logs.String(), tt.wantLog)
 			}
 		})
+	}
+}
+
+// Start cannot run in a unit test, so check in its syntax tree that it saves
+// the running config: a top-level statement, so no branch can skip it, with the
+// daemon's own store and config (#4659).
+func TestStartPersistsDaemonConfig(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "dual_server.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body *ast.BlockStmt
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv != nil && fn.Name.Name == "Start" &&
+			types.ExprString(fn.Recv.List[0].Type) == "*DualServer" {
+			body = fn.Body
+		}
+	}
+	if body == nil {
+		t.Fatal("dual_server.go no longer declares (*DualServer).Start")
+	}
+
+	var calls []string
+	var callPos token.Pos
+	for _, stmt := range body.List {
+		if expr, ok := stmt.(*ast.ExprStmt); ok {
+			if call, ok := expr.X.(*ast.CallExpr); ok && types.ExprString(call.Fun) == "persistDaemonConfig" {
+				calls = append(calls, types.ExprString(call))
+				callPos = call.Pos()
+			}
+		}
+	}
+	if want := []string{"persistDaemonConfig(ctx, configSink, ds.config)"}; !slices.Equal(calls, want) {
+		t.Errorf("Start's top-level persistDaemonConfig calls = %q, want %q", calls, want)
+	}
+
+	var sinks []string // every value given to configSink before the call
+	ast.Inspect(body, func(n ast.Node) bool {
+		if assign, ok := n.(*ast.AssignStmt); ok && assign.Pos() < callPos && len(assign.Lhs) == len(assign.Rhs) {
+			for i, lhs := range assign.Lhs {
+				if types.ExprString(lhs) == "configSink" {
+					sinks = append(sinks, types.ExprString(assign.Rhs[i]))
+				}
+			}
+		}
+		return true
+	})
+	if want := []string{"ds.daemonConfigStore"}; !slices.Equal(sinks, want) {
+		t.Errorf("configSink is assigned %q before the call, want %q", sinks, want)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -179,7 +180,7 @@ func TestDeleteContainer_RefusesWhileTheNewerCreatesPeerCannotAnswer(t *testing.
 				tc.gone(s)
 			}
 
-			if err := deleteAlice(s); err == nil || !strings.Contains(err.Error(), `"other"`) {
+			if _, err := deleteAliceResp(s, false); err == nil || !strings.Contains(err.Error(), `"other"`) {
 				t.Fatalf("err = %v, want one naming the create's backend", err)
 			}
 
@@ -265,7 +266,7 @@ func TestGetContainer_NewerFailureOutlivesAnOlderAnswerDuringTheList(t *testing.
 	older := s.nextForwardedCreationSeq()
 	createAlice(t, s, "other")
 	joinPeer(t, s.peerPool, peerScript{id: "remote", list: aliceListed, onList: func() {
-		s.applyForwardedCreation("alice", older, "remote")
+		s.applyForwardedCreation("alice", older, "remote", time.Now())
 	}})
 
 	wantAlice(t, s, pb.ContainerState_CONTAINER_STATE_ERROR, "other", pullFailure)

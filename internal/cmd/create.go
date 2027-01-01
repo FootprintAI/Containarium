@@ -414,6 +414,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 
 		// Check if container exists
 		var containerExists, failedCreate bool
+		var deleteFrom string // see forceDeleteBackend
 		if httpMode && serverAddr != "" {
 			// Remote mode via HTTP
 			httpClient, err := client.NewHTTPClient(serverAddr, authToken)
@@ -422,7 +423,12 @@ func runCreate(cmd *cobra.Command, args []string) error {
 			}
 			defer func() { _ = httpClient.Close() }()
 
-			containerExists, failedCreate = existsForForce(httpClient.GetContainer(username))
+			info, getErr := httpClient.GetContainer(username)
+			if err := forceReadErr(username, getErr); err != nil {
+				return err
+			}
+			containerExists, failedCreate = existsForForce(info, getErr)
+			deleteFrom = forceDeleteBackend(info, createBackendID)
 		} else if serverAddr != "" {
 			// Remote mode via gRPC
 			grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
@@ -431,7 +437,12 @@ func runCreate(cmd *cobra.Command, args []string) error {
 			}
 			defer func() { _ = grpcClient.Close() }()
 
-			containerExists, failedCreate = existsForForce(grpcClient.GetContainer(username))
+			info, getErr := grpcClient.GetContainer(username)
+			if err := forceReadErr(username, getErr); err != nil {
+				return err
+			}
+			containerExists, failedCreate = existsForForce(info, getErr)
+			deleteFrom = forceDeleteBackend(info, createBackendID)
 		} else {
 			// Local mode via Incus
 			var existsErr error
@@ -464,7 +475,8 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				}
 				defer func() { _ = httpClient.Close() }()
 
-				if err := forceDeleteErr(username, failedCreate, httpClient.DeleteContainer(username, true)); err != nil {
+				resp, delErr := httpClient.DeleteContainerOn(username, deleteFrom, true)
+				if err := forceDeleteOutcome(username, failedCreate, resp, delErr); err != nil {
 					return err
 				}
 			} else if serverAddr != "" {
@@ -475,7 +487,8 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				}
 				defer func() { _ = grpcClient.Close() }()
 
-				if err := forceDeleteErr(username, failedCreate, grpcClient.DeleteContainer(username, true)); err != nil {
+				resp, delErr := grpcClient.DeleteContainerOn(username, deleteFrom, true)
+				if err := forceDeleteOutcome(username, failedCreate, resp, delErr); err != nil {
 					return err
 				}
 			} else {
@@ -770,10 +783,12 @@ func waitForContainerReady(getFn func(string) (*incus.ContainerInfo, error), use
 	const pollInterval = 5 * time.Second
 	deadline := time.Now().Add(timeout)
 	lastState := ""
+	var lastErr error
 	fmt.Printf("Waiting for provisioning to finish (timeout %s)...\n", timeout)
 	for {
 		info, err := getFn(username)
 		if err == nil {
+			lastErr = nil
 			state := strings.TrimPrefix(info.State, "CONTAINER_STATE_")
 			if state != lastState {
 				fmt.Printf("  state: %s\n", state)
@@ -790,11 +805,18 @@ func waitForContainerReady(getFn func(string) (*incus.ContainerInfo, error), use
 				}
 				return nil, fmt.Errorf("provisioning failed for %s: daemon reports ERROR (see the daemon log for the cause)", username)
 			}
+		} else {
+			lastErr = err
 		}
 		if time.Now().After(deadline) {
 			// The daemon provisions on its own context (#4236): the box is
 			// not abandoned because this wait ended, so say so and say how
 			// to keep waiting instead of reporting a failure.
+			if lastErr != nil {
+				return nil, fmt.Errorf("%s is still provisioning after %s (last state: %s; last read error: %w); the daemon carries on without this command. "+
+					"Check with 'containarium get %s' until the state is RUNNING, or give a large stack more time with --wait-timeout",
+					username, timeout, lastState, lastErr, username)
+			}
 			return nil, fmt.Errorf("%s is still provisioning after %s (last state: %s); the daemon carries on without this command. "+
 				"Check with 'containarium get %s' until the state is RUNNING, or give a large stack more time with --wait-timeout",
 				username, timeout, lastState, username)

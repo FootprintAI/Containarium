@@ -427,10 +427,10 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	// "degraded" with the reason instead of refusing connections and
 	// looking dead. Every other path returns 503 until the gateway takes
 	// the listener over in DualServer.Start. The port can still change
-	// once the persisted daemon config loads; releaseUnlessServing then
-	// closes it and the gateway binds the final port as before.
+	// once the persisted daemon config loads; moveTo then binds that one
+	// for the rest of the startup.
 	early := bindStartupHealth(enableREST, "", daemonHTTPPort)
-	defer early.Close()
+	defer func() { early.Close() }()
 
 	// Wait for core containers (postgres, caddy) to be ready before proceeding.
 	// This prevents the race condition where the daemon starts before core
@@ -590,6 +590,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 			log.Printf("Warning: Failed to connect to PostgreSQL for config after 5 attempts: %v", poolErr)
 		}
 	}
+	early = early.moveTo(enableREST, "", daemonHTTPPort)
 
 	if w := byocBaseDomainWarning(byocBackend, baseDomain, baseDomainSrc); w != "" {
 		log.Print(w)
@@ -604,31 +605,17 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		log.Printf("Warning: Failed to save recovery config: %v", err)
 	}
 
-	// Load or generate JWT secret if REST is enabled
-	var finalJWTSecret string
-	var isRandomSecret bool
-	if enableREST {
-		// Priority 1: Environment variable (silent - production use)
-		if envSecret := os.Getenv(config.EnvJWTSecret); envSecret != "" {
-			finalJWTSecret = envSecret
-			log.Printf("Using JWT secret from CONTAINARIUM_JWT_SECRET environment variable")
-		} else if jwtSecretFile != "" {
-			// Priority 2: Secret file (production use)
-			secretBytes, err := os.ReadFile(jwtSecretFile)
-			if err != nil {
-				return fmt.Errorf("failed to read JWT secret file %s: %w", jwtSecretFile, err)
-			}
-			finalJWTSecret = strings.TrimSpace(string(secretBytes))
-			log.Printf("Loaded JWT secret from file: %s", jwtSecretFile)
-		} else if jwtSecret != "" {
-			// Priority 3: Command-line flag (testing use)
-			finalJWTSecret = jwtSecret
-			log.Printf("Using JWT secret from --jwt-secret flag")
-		} else {
-			// Priority 4: Generate random (development use)
-			finalJWTSecret = generateRandomSecret()
-			isRandomSecret = true
-		}
+	// Load or generate JWT secret. NewDualServer unconditionally initializes
+	// the token manager and uses the secret for internal HMAC signing even when
+	// the HTTP/REST gateway is disabled (--rest=false).
+	finalJWTSecret, isRandomSecret, err := resolveDaemonJWTSecret(
+		os.Getenv(config.EnvJWTSecret),
+		jwtSecretFile,
+		jwtSecret,
+		log.Printf,
+	)
+	if err != nil {
+		return err
 	}
 
 	sentinelURL = resolveSentinelURL(sentinelURL, os.Getenv(config.EnvSentinelURL))
@@ -651,7 +638,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		CertsDir:            daemonCertsDir,
 		HTTPPort:            daemonHTTPPort,
 		EnableREST:          enableREST,
-		StartupListener:     early.releaseUnlessServing(enableREST, daemonHTTPPort),
+		StartupListener:     early.listener,
 		RESTTLSTerminator:   restTLSTerminator,
 		JWTSecret:           finalJWTSecret,
 		SwaggerDir:          swaggerDir,
@@ -1085,4 +1072,28 @@ func saveRecoveryConfigToPersistentStorage(networkCIDR, baseDomain, caddyAdminUR
 	}
 
 	return writeRecoveryConfig(config, DefaultRecoveryConfigPath, savedConfigLoaded, flagSet)
+}
+
+// resolveDaemonJWTSecret resolves the JWT signing secret for the daemon in
+// priority order: env var, secret file, CLI flag, or a freshly generated
+// random secret. It runs regardless of --rest because NewDualServer always
+// constructs the token manager and HMAC signers (#4832).
+func resolveDaemonJWTSecret(envSecret, secretFile, flagSecret string, logf func(string, ...any)) (string, bool, error) {
+	if envSecret != "" {
+		logf("Using JWT secret from CONTAINARIUM_JWT_SECRET environment variable")
+		return envSecret, false, nil
+	}
+	if secretFile != "" {
+		secretBytes, err := os.ReadFile(secretFile)
+		if err != nil {
+			return "", false, fmt.Errorf("failed to read JWT secret file %s: %w", secretFile, err)
+		}
+		logf("Loaded JWT secret from file: %s", secretFile)
+		return strings.TrimSpace(string(secretBytes)), false, nil
+	}
+	if flagSecret != "" {
+		logf("Using JWT secret from --jwt-secret flag")
+		return flagSecret, false, nil
+	}
+	return generateRandomSecret(), true, nil
 }

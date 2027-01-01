@@ -13,6 +13,16 @@ const (
 	// multi-tenant daemon sets it. Tokens without a key_owner are unaffected.
 	EnvGatewayNoGlobalKeyFallback = "CONTAINARIUM_GATEWAY_NO_GLOBAL_KEY_FALLBACK"
 
+	// EnvGatewayRevocationFailClosed ("1") makes the gateway refuse a call when
+	// it cannot check whether the token was revoked (the store does not answer,
+	// or there is none). Unset allows such a call with a warning.
+	EnvGatewayRevocationFailClosed = "CONTAINARIUM_GATEWAY_REVOCATION_FAIL_CLOSED"
+
+	// EnvGatewayRestrictRegistered ("1") limits every provider registered through
+	// <NAME>_UPSTREAM_URL to the OpenAI-compatible model calls. Unset
+	// forwards every path of such a provider with the real key.
+	EnvGatewayRestrictRegistered = "CONTAINARIUM_GATEWAY_RESTRICT_REGISTERED"
+
 	// Per-tenant quota. All unset ⇒ no budget ⇒ nothing is ever denied on
 	// quota grounds, which is the behavior of every daemon before these
 	// existed. A deployment opts in by naming numbers.

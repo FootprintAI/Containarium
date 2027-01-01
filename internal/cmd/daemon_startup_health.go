@@ -63,23 +63,25 @@ func (s startupHealth) Close() {
 	}
 }
 
-// releaseUnlessServing returns the listener for the gateway to take over, or
-// closes it and returns nil when the final config (which the persisted
-// daemon config may have changed) no longer serves REST on the bound port.
-func (s startupHealth) releaseUnlessServing(enableREST bool, port int) *gateway.StartupListener {
-	if s.listener == nil {
-		return nil
+// moveTo follows the final config, which the persisted daemon config may have
+// changed: it closes the bound port if REST is off, and moves to host:port if
+// that is another one. The rest of the startup can take minutes, and must not
+// leave the daemon without a port that says so (#4768).
+func (s startupHealth) moveTo(enableREST bool, host string, port int) startupHealth {
+	if s.listener != nil {
+		bound := 0
+		if tcp, ok := s.listener.Addr().(*net.TCPAddr); ok {
+			bound = tcp.Port
+		}
+		if enableREST && bound == port {
+			return s
+		}
+		log.Printf("Releasing the early-bound HTTP port %d (final config: rest=%v, http-port=%d)", bound, enableREST, port)
 	}
-	bound := 0
-	if tcp, ok := s.listener.Addr().(*net.TCPAddr); ok {
-		bound = tcp.Port
-	}
-	if enableREST && bound == port {
-		return s.listener
-	}
-	log.Printf("Releasing the early-bound HTTP port %d (final config: rest=%v, http-port=%d)", bound, enableREST, port)
-	_ = s.listener.Close()
-	return nil
+	moved := bindStartupHealth(enableREST, host, port)
+	moved.SetReason(startupReasonInitialising)
+	s.Close()
+	return moved
 }
 
 // waitForPostgres pings dsn until it answers or ctx ends, reporting

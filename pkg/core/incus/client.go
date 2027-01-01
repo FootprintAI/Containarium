@@ -578,6 +578,13 @@ type ContainerInfo struct {
 	Managed   bool
 	CreatedAt time.Time
 	BackendID string // Backend this container runs on (populated by PeerPool fan-out)
+	// CreatedEarliest and CreatedLatest bound when a peer's box was created, on
+	// this host's clock; both zero when the peer's answer does not say.
+	// RelayedFrom is the backend the peer itself got the entry from, "" for its
+	// own box. All three are populated by the PeerPool fan-out only (#4825).
+	CreatedEarliest time.Time
+	CreatedLatest   time.Time
+	RelayedFrom     string
 	// Pid is the container's init process id in the HOST pid namespace, from
 	// the same InstanceState read that supplies IPAddress; 0 when the
 	// container is not running or the state read failed. The exec-telemetry
@@ -678,6 +685,10 @@ type ContainerInfo struct {
 	// auto-reap, `containarium prune`) skips the box — only a deliberate
 	// single-box delete can remove it. Empty = unprotected (today's default).
 	DeletePolicy string
+	// DeletePolicyReported says the listing can vouch for DeletePolicy, so an
+	// empty one means unprotected. Populated by remote API clients and the
+	// PeerPool fan-out only (#4876).
+	DeletePolicyReported bool
 
 	// ToolAccess mirrors user.containarium.tool_access (#2944): the level
 	// recorded for platform-started agent runs (ToolAccessNone,

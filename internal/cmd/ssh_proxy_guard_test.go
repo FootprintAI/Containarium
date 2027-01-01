@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/footprintai/containarium/internal/hostharden"
 )
 
 // The setup script must change nothing unless the root helper can take over.
@@ -170,6 +172,44 @@ func TestPeerScriptNeverGuessesTheBox(t *testing.T) {
 				}
 			} else if err != nil || !strings.Contains(out, "box="+tc.want+"\n") {
 				t.Fatalf("out = %q, %v", out, err)
+			}
+		})
+	}
+}
+
+// A peer account joins the tenant group before it gets a key, so the tenant
+// loopback block covers its first session.
+func TestPeerScriptJoinsTenantGroupBeforeKeys(t *testing.T) {
+	src, err := os.ReadFile("../../scripts/setup-peer-user.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(src), "# 2. Create or update host user\n")
+	section, _, ok2 := strings.Cut(section, "# Start with sentinel upstream key")
+	if !ok || !ok2 {
+		t.Fatal("section markers not found")
+	}
+	section, _, _ = strings.Cut(section, "# 3. Setup authorized_keys")
+	for _, exists := range []string{"true", "false"} {
+		t.Run("account exists "+exists, func(t *testing.T) {
+			stubs := map[string]string{"id": "$EXISTS"}
+			for _, c := range []string{"useradd", "usermod", "groupadd", "passwd", "chmod"} {
+				stubs[c] = `echo "` + c + ` $*" >>"$LOG"`
+			}
+			dir, run := scriptSandbox(t, stubs)
+			log := filepath.Join(dir, "log")
+			out, err := run("set -euo pipefail\nrefuse_symlink() { :; }\nUSERNAME=alice\n"+section, "EXISTS="+exists, "LOG="+log)
+			if err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			got, err := os.ReadFile(log) // #nosec G304 -- test-owned path
+			if err != nil {
+				t.Fatal(err)
+			}
+			group := strings.Index(string(got), "groupadd -f "+hostharden.TenantGroup+"\n")
+			join := strings.Index(string(got), "usermod -aG "+hostharden.TenantGroup+" alice\n")
+			if group < 0 || join < group {
+				t.Fatalf("account not added to the tenant group before its keys:\n%s", got)
 			}
 		})
 	}

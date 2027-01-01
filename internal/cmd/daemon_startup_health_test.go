@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -158,24 +160,76 @@ func TestBindStartupHealth(t *testing.T) {
 	sp.Close()        // nil-safe
 }
 
-// The persisted daemon config can change the HTTP port or turn REST off. The
-// early listener must then be released so the gateway binds the right port.
-func TestStartupHealth_ReleaseUnlessServing(t *testing.T) {
-	sp := bindStartupHealth(true, "127.0.0.1", 0)
-	port := sp.listener.Addr().(*net.TCPAddr).Port
-	if got := sp.releaseUnlessServing(true, port); got == nil {
-		t.Fatal("released the listener although REST and the port are unchanged")
+// The persisted daemon config can change the HTTP port. Setting up the server
+// after that can take minutes, so the final port must say "starting" at once:
+// the upgrade watchdog rolls back a daemon that answers nowhere for 90 s
+// (#4768).
+func TestStartupHealth_MoveTo(t *testing.T) {
+	const host = "127.0.0.1"
+	port := func(sp startupHealth) int { return sp.listener.Addr().(*net.TCPAddr).Port }
+	accepts := func(port int) bool {
+		c, err := net.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+		if err == nil {
+			_ = c.Close()
+		}
+		return err == nil
+	}
+	free := func() int {
+		sp := bindStartupHealth(true, host, 0)
+		defer sp.Close()
+		return port(sp)
 	}
 
-	if got := sp.releaseUnlessServing(true, port+1); got != nil {
-		t.Error("kept the listener although the HTTP port changed")
-	}
-	if _, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(port)); err == nil {
-		t.Error("port still accepting after release")
+	first := bindStartupHealth(true, host, 0)
+	if got := first.moveTo(true, host, port(first)); got.listener != first.listener {
+		t.Fatal("the port did not change, but the listener did")
 	}
 
-	sp2 := bindStartupHealth(true, "127.0.0.1", 0)
-	if got := sp2.releaseUnlessServing(false, sp2.listener.Addr().(*net.TCPAddr).Port); got != nil {
-		t.Error("kept the listener although REST was turned off")
+	saved := free()
+	moved := first.moveTo(true, host, saved)
+	if moved.listener == nil {
+		t.Fatal("nothing listens on the saved port during the rest of the startup")
+	}
+	t.Cleanup(moved.Close)
+	waitForReason(t, moved.listener.Addr().String(), startupReasonInitialising, 3*time.Second)
+	if got := port(moved); got != saved {
+		t.Errorf("listens on %d, want %d", got, saved)
+	}
+	if accepts(port(first)) {
+		t.Error("the first port still accepts connections")
+	}
+
+	// The first port was taken by another program.
+	fromNone := startupHealth{}.moveTo(true, host, free())
+	if fromNone.listener == nil {
+		t.Error("nothing listens on the saved port after the first one was taken")
+	}
+	fromNone.Close()
+
+	last := port(moved)
+	if got := moved.moveTo(false, host, last); got.listener != nil || accepts(last) {
+		t.Error("still listening although REST was turned off")
+	}
+}
+
+// runDaemon cannot run in a unit test, so check in its source that it moves
+// after the saved config is read and before the server is set up.
+func TestRunDaemonMovesStartupHealthToSavedPort(t *testing.T) {
+	src, err := os.ReadFile("daemon.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := 0
+	for _, step := range []string{
+		"= loadSavedDaemonConfig(",
+		`early = early.moveTo(enableREST, "", daemonHTTPPort)`,
+		"early.listener,",
+		"server.NewDualServer(",
+	} {
+		i := strings.Index(string(src[at:]), step)
+		if i < 0 {
+			t.Fatalf("daemon.go: %q missing, or not in this order", step)
+		}
+		at += i
 	}
 }

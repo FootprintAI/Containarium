@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -62,11 +63,12 @@ func TestGetContainer_BoxAppearingAfterTheCreateWasSentIsNotOlder(t *testing.T) 
 		id:  "other",
 		get: aliceAnswer(pb.ContainerState_CONTAINER_STATE_ERROR, pullFailure),
 		onCreate: func() {
-			joinPeer(t, s.peerPool, peerScript{id: "remote", list: aliceListed})
+			joinPeer(t, s.peerPool, peerScript{id: "remote", list: aliceCreated(time.Now().Add(-time.Minute))})
 		},
 	})
 
 	createAlice(t, s, "other")
+	backdateCreate(s, time.Hour)
 
 	wantAlice(t, s, pb.ContainerState_CONTAINER_STATE_RUNNING, "remote", "")
 	if got := recordedBackend(s); got != "" {
@@ -106,10 +108,21 @@ func TestCreateContainer_ForwardedCreateStopsWhenCallerCancelsDuringPeerList(t *
 		errCh <- err
 	}()
 
-	<-listingStarted
+	select {
+	case <-listingStarted:
+	case err := <-errCh:
+		t.Fatalf("CreateContainer returned before the peer listing started: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("CreateContainer did not start the peer listing")
+	}
 	cancel()
 
-	err := <-errCh
+	var err error
+	select {
+	case err = <-errCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("CreateContainer did not stop the peer listing on cancellation")
+	}
 	if err == nil {
 		t.Fatal("CreateContainer returned nil error after caller cancelled during peer list")
 	}

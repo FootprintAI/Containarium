@@ -10,18 +10,22 @@ import (
 )
 
 var backendsUpgradeStatusCmd = &cobra.Command{
-	Use:   "upgrade-status <job-id>",
+	Use:   "upgrade-status <job-id> [backend-id]",
 	Short: "Show how an upgrade started by 'backends upgrade' is going",
 	Long: `Show the state of an upgrade, by the job id that 'containarium backends upgrade'
 printed. A failed upgrade is reported with its reason and a non-zero exit code.
 
+With no backend-id it asks the local/primary daemon. For an upgrade of a peer,
+add the peer's id: the daemon forwards the question to that peer. Without it, a
+job on a peer is "unknown".
+
 The daemon that runs the upgrade keeps the job in memory. After a successful
 upgrade it restarts and forgets the job, so the state is then "unknown":
-confirm the version with 'containarium backends versions'. A job on a peer is
-"unknown" here too. Admin-only. See #4797.
+confirm the version with 'containarium backends versions'. Admin-only.
+See #4797, #4824.
 
 Requires --server pointing at the daemon's HTTP address.`,
-	Args: cobra.ExactArgs(1),
+	Args: cobra.RangeArgs(1, 2),
 	RunE: runBackendsUpgradeStatus,
 }
 
@@ -47,8 +51,16 @@ func runBackendsUpgradeStatus(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--server is required (the platform daemon's HTTP address, e.g. http://host:8080)")
 	}
 	id := args[0]
+	backendID := ""
+	if len(args) == 2 {
+		backendID = args[1]
+	}
+	endpoint := strings.TrimSuffix(serverAddr, "/") + "/v1/upgrades/" + url.PathEscape(id)
+	if backendID != "" {
+		endpoint += "?backend_id=" + url.QueryEscape(backendID)
+	}
 	var st upgradeStatusResp
-	if err := getJSON(strings.TrimSuffix(serverAddr, "/")+"/v1/upgrades/"+url.PathEscape(id), &st); err != nil {
+	if err := getJSON(endpoint, &st); err != nil {
 		return fmt.Errorf("fetch upgrade status: %w", err)
 	}
 
@@ -71,7 +83,11 @@ func runBackendsUpgradeStatus(cmd *cobra.Command, args []string) error {
 	case "failed":
 		return fmt.Errorf("upgrade failed: %s", escapeControl(st.Error))
 	case "unknown":
-		fmt.Fprintln(w, "  This daemon does not know the job: it restarted since, or the job is on a peer.")
+		if backendID == "" {
+			fmt.Fprintln(w, "  This daemon does not know the job: it restarted since, or the job is on a peer.")
+		} else {
+			fmt.Fprintf(w, "  Backend %s does not know the job: it restarted since, or the job is on another backend.\n", escapeControl(backendID))
+		}
 		fmt.Fprintf(w, "  Check the version with: containarium backends versions%s\n", serverFlagForHint(cmd))
 	}
 	return nil

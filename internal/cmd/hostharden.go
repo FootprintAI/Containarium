@@ -47,6 +47,26 @@ itself runs this command WITHOUT --persist.`,
 	RunE: runHostHardenBlockMetadata,
 }
 
+// tenantBlock is what block-tenant-loopback does to the host. Tests replace it,
+// so they need neither root nor a firewall.
+var tenantBlock = tenantBlockOps{
+	disable:        hostharden.DisableTenantLoopbackBlock,
+	enable:         hostharden.EnableTenantLoopbackBlock,
+	optedOut:       hostharden.TenantLoopbackOptedOut,
+	block:          hostharden.BlockTenantLoopback,
+	installUnit:    hostharden.InstallTenantLoopbackUnit,
+	undoIfOptedOut: hostharden.UndoTenantLoopbackBlockIfOptedOut,
+}
+
+type tenantBlockOps struct {
+	disable        func() error
+	enable         func() error
+	optedOut       func() (bool, error)
+	block          func(xtWait int) (hostharden.BlockResult, error)
+	installUnit    func(bin string) error
+	undoIfOptedOut func() (bool, error)
+}
+
 var hostHardenBlockTenantLoopbackCmd = &cobra.Command{
 	Use:   "block-tenant-loopback",
 	Short: "Reject connections a tenant account opens to the host's loopback or the cloud metadata address (SSH port forwarding)",
@@ -65,8 +85,13 @@ still flow; UDP and ProxyJump to container addresses are not affected.
 Unix-socket forwarding (streamlocal) is outside an IP rule and not covered.
 
 Sessions that logged in before their account joined the group are covered once
-they reconnect. Not run by enrollment: apply it on a host you can reach another
-way, then check that tenants can still connect and ssh -R forwards still work.
+they reconnect. This is ON BY DEFAULT: the daemon applies it at every start and
+installs the boot unit.
+
+--disable opts this host out: it writes ` + hostharden.TenantLoopbackOptOutPath + `,
+removes the rules and the boot unit, and the daemon leaves them off. While that
+file exists this command changes nothing. --enable removes it and applies the
+block again.
 A metadata rule that cannot be inserted, or IPv6 on lo that cannot be covered
 (loopback or metadata), is a WARNING and a non-zero exit; the rules that did
 go in stay in place and every account still joins the group. Hosts that ran
@@ -75,14 +100,40 @@ an earlier version need a re-run to pick up the metadata rules.
 rule is in place.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		block := func() (hostharden.BlockResult, error) { return hostharden.BlockTenantLoopback(hostHardenXtablesWait) }
-		return runBlockTenantLoopback(cmd.OutOrStdout(), hostHardenPersist, block, func() error {
+		if hostHardenDisable {
+			if err := tenantBlock.disable(); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "✓ tenant loopback and metadata block disabled on this host (%s)\n", hostharden.TenantLoopbackOptOutPath)
+			return nil
+		}
+		if hostHardenEnable {
+			if err := tenantBlock.enable(); err != nil {
+				return err
+			}
+		}
+		optedOut, err := tenantBlock.optedOut()
+		if err != nil {
+			return err
+		}
+		if optedOut {
+			fmt.Fprintf(cmd.OutOrStdout(), "note: this host has opted out (%s); nothing changed. Use --enable to turn the block back on.\n", hostharden.TenantLoopbackOptOutPath)
+			return nil
+		}
+		block := func() (hostharden.BlockResult, error) { return tenantBlock.block(hostHardenXtablesWait) }
+		// --enable restores the default, which includes the boot unit.
+		err = runBlockTenantLoopback(cmd.OutOrStdout(), hostHardenPersist || hostHardenEnable, block, func() error {
 			bin, err := os.Executable()
 			if err != nil {
 				return fmt.Errorf("resolve this binary's path for the boot unit: %w", err)
 			}
-			return hostharden.InstallTenantLoopbackUnit(bin)
+			return tenantBlock.installUnit(bin)
 		})
+		undone, uerr := tenantBlock.undoIfOptedOut()
+		if undone && uerr == nil {
+			fmt.Fprintln(cmd.OutOrStdout(), "note: the host was opted out while the block was being applied; removed it again.")
+		}
+		return errors.Join(err, uerr)
 	},
 }
 
@@ -92,16 +143,7 @@ rule is in place.`,
 // also there after a reboot. The failure is still returned.
 func runBlockTenantLoopback(out io.Writer, persist bool, block func() (hostharden.BlockResult, error), install func() error) error {
 	res, err := block()
-	for _, d := range res.Details {
-		switch d.Kind {
-		case hostharden.DetailDone:
-			fmt.Fprintln(out, "✓", d.Text)
-		case hostharden.DetailWarning:
-			fmt.Fprintln(out, "WARNING:", d.Text)
-		default:
-			fmt.Fprintln(out, "note:", d.Text)
-		}
-	}
+	printHardenDetails(out, res.Details)
 	if persist && res.RuleInPlace {
 		if ierr := install(); ierr != nil {
 			return errors.Join(err, ierr)
@@ -111,8 +153,90 @@ func runBlockTenantLoopback(out io.Writer, persist bool, block func() (hostharde
 	return err
 }
 
+func printHardenDetails(out io.Writer, details []hostharden.Detail) {
+	for _, d := range details {
+		switch d.Kind {
+		case hostharden.DetailDone:
+			fmt.Fprintln(out, "✓", d.Text)
+		case hostharden.DetailWarning:
+			fmt.Fprintln(out, "WARNING:", d.Text)
+		default:
+			fmt.Fprintln(out, "note:", d.Text)
+		}
+	}
+}
+
+var hostHardenLimitBridgeCmd = &cobra.Command{
+	Use:   "limit-bridge <bridge>",
+	Short: "Let boxes on <bridge> reach only DHCP and the model gateway port on this host",
+	Long: `For a dedicated host whose boxes should reach the model gateway and nothing
+else on the host. Puts a firewall chain on <bridge> that accepts, from the
+bridge to any address of this host, DHCP, --gateway-port and replies to
+connections the host opened, and drops the rest. All IPv6 from the bridge to
+the host or through it is dropped.
+
+Boxes can no longer resolve names through the host, so set the box up first;
+a recipe that installs packages fails on a box created later. The limit covers
+everything on the bridge, including the daemon's own service containers, so do
+not use it on a host that serves public routes or other tenants. Two things are
+not touched: IPv4 to other hosts, which is the egress policy's job
+(containarium network-policy), and traffic between two boxes on the bridge.
+
+Needs iptables and ip6tables, and Incus's nftables firewall driver.
+Running it again replaces its own rules and moves them back to the top.
+--persist also installs a boot unit that applies the limit before Incus
+starts. --remove takes out the rules and the unit.`,
+	Example: `  sudo containarium hostharden limit-bridge --gateway-port 8080 --persist incusbr0
+  sudo containarium hostharden limit-bridge --remove incusbr0`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		out, bridge := cmd.OutOrStdout(), args[0]
+		wait := hostharden.DefaultXtablesWait
+		if hostHardenAtBoot {
+			wait = hostharden.BootXtablesWait
+		}
+		if hostHardenRemove {
+			// The unit goes first, so a failure cannot leave one that brings
+			// the rules back at the next boot.
+			if err := hostharden.RemoveBridgeLimitUnit(bridge); err != nil {
+				return err
+			}
+			res, err := hostharden.UnlimitBridge(bridge, wait)
+			printHardenDetails(out, res.Details)
+			return err
+		}
+		if hostHardenGatewayPort == 0 {
+			return errors.New("--gateway-port is required: the port in the gateway URL that boxes use")
+		}
+		if !hostHardenAtBoot {
+			if err := hostharden.CheckBridgeLimitHost(bridge); err != nil {
+				return err
+			}
+		}
+		res, err := hostharden.LimitBridge(bridge, hostHardenGatewayPort, wait)
+		printHardenDetails(out, res.Details)
+		if !hostHardenPersist || !res.RuleInPlace {
+			return err
+		}
+		bin, berr := os.Executable()
+		if berr != nil {
+			return errors.Join(err, fmt.Errorf("resolve this binary's path for the boot unit: %w", berr))
+		}
+		if ierr := hostharden.InstallBridgeLimitUnit(bin, bridge, hostHardenGatewayPort); ierr != nil {
+			return errors.Join(err, ierr)
+		}
+		fmt.Fprintf(out, "✓ boot unit %s installed and enabled\n", hostharden.BridgeLimitUnitPath(bridge))
+		return err
+	},
+}
+
 var (
+	hostHardenRemove      bool
+	hostHardenAtBoot      bool
+	hostHardenGatewayPort int
 	hostHardenPersist     bool
+	hostHardenDisable     bool
+	hostHardenEnable      bool
 	hostHardenXtablesWait int
 )
 
@@ -120,8 +244,27 @@ func init() {
 	rootCmd.AddCommand(hostHardenCmd)
 	hostHardenCmd.AddCommand(hostHardenBlockMetadataCmd)
 	hostHardenCmd.AddCommand(hostHardenBlockTenantLoopbackCmd)
+	hostHardenCmd.AddCommand(hostHardenLimitBridgeCmd)
+	hostHardenLimitBridgeCmd.Flags().IntVar(&hostHardenGatewayPort, "gateway-port", 0,
+		"the daemon port that serves the model gateway (required unless --remove)")
+	hostHardenLimitBridgeCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,
+		"also install and enable the boot unit that re-applies the limit after a reboot")
+	hostHardenLimitBridgeCmd.Flags().BoolVar(&hostHardenRemove, "remove", false,
+		"remove the rules and the boot unit")
+	hostHardenLimitBridgeCmd.Flags().BoolVar(&hostHardenAtBoot, "at-boot", false,
+		"used by the boot unit: skip the checks that need Incus and wait longer for the xtables lock")
+	_ = hostHardenLimitBridgeCmd.Flags().MarkHidden("at-boot")
+	hostHardenLimitBridgeCmd.MarkFlagsMutuallyExclusive("remove", "persist")
+	hostHardenLimitBridgeCmd.MarkFlagsMutuallyExclusive("remove", "gateway-port")
+	hostHardenLimitBridgeCmd.MarkFlagsMutuallyExclusive("at-boot", "persist")
 	hostHardenBlockTenantLoopbackCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,
 		"also install and enable the boot unit that re-applies the loopback and metadata rules after a reboot")
+	hostHardenBlockTenantLoopbackCmd.Flags().BoolVar(&hostHardenDisable, "disable", false,
+		"opt this host out: remove the rules and boot unit and keep the daemon from re-applying them")
+	hostHardenBlockTenantLoopbackCmd.Flags().BoolVar(&hostHardenEnable, "enable", false,
+		"undo --disable and apply the block again")
+	hostHardenBlockTenantLoopbackCmd.MarkFlagsMutuallyExclusive("disable", "enable")
+	hostHardenBlockTenantLoopbackCmd.MarkFlagsMutuallyExclusive("disable", "persist")
 	hostHardenBlockTenantLoopbackCmd.Flags().IntVar(&hostHardenXtablesWait, "xtables-wait", hostharden.DefaultXtablesWait,
 		"seconds each iptables call waits for the xtables lock (the boot unit passes a longer wait)")
 	hostHardenBlockMetadataCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,

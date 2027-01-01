@@ -52,7 +52,7 @@ type AutoUpdater struct {
 	binaryPath        string // e.g. "/usr/local/bin/containariumd" (#1779)
 	interval          time.Duration
 	firstDelay        time.Duration
-	watchdogHealthURL string // polled by upgrade-watchdog to confirm liveness (#507); defaults to http://localhost:8080/health
+	watchdogHealthURL string // polled by upgrade-watchdog to confirm liveness (#507); "" if this daemon serves no /health
 
 	// Short-lived cache of the sentinel-served version (#2171). Callers such
 	// as a control plane rendering a host page hit GetLatestRelease often, and
@@ -180,8 +180,8 @@ func (u *AutoUpdater) warnUnauthenticated(why, remedy string) {
 	}
 }
 
-// SetWatchdogHealthURL overrides the health endpoint the upgrade watchdog polls
-// to confirm the new binary is live. Defaults to http://localhost:8080/health.
+// SetWatchdogHealthURL sets the health endpoint the upgrade watchdog polls to
+// confirm the new binary is live. Without one an upgrade is not watched.
 func (u *AutoUpdater) SetWatchdogHealthURL(url string) {
 	u.watchdogHealthURL = url
 }
@@ -508,6 +508,7 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 	var runningSince time.Time // it has answered as started since, without a gap
 	var runningStart string    // the invocation of that daemon
 	var unknownSince time.Time // the first of the looks in a row that failed
+	answersAt := healthURL     // where the new daemon last answered
 
 	// A daemon that started in time gets its settling time in full.
 	inTime := func() bool { return !runningSince.IsZero() && runningSince.Sub(failingSince) < timeout }
@@ -516,8 +517,20 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 		// daemon's, because systemd starts it only once the old one is gone.
 		look, reason := watchdogMainProcess(binaryPath)
 		running := view.see(look)
-		health := getWatchdogHealth(client, healthURL)
+		newPID := 0
+		if running == mainInstalled {
+			newPID = look.pid
+		}
+		health, at := getDaemonHealth(client, healthURL, newPID)
 		if standDown() {
+			return nil
+		}
+		if health.ok && at != answersAt {
+			answersAt = at
+			log.Printf("[upgrade-watchdog] the new daemon serves /health on port %s", portOf(at))
+		}
+		if !health.ok && newPID != 0 && restSwitchedOff("/proc", newPID) {
+			log.Printf("[upgrade-watchdog] WARNING: the new daemon runs with --rest=false and serves no /health — cannot judge this upgrade, so it is no longer watched; the previous binary stays at %s", oldPath)
 			return nil
 		}
 		if running != mainUnknown {
@@ -665,14 +678,14 @@ func WatchdogLogPath(binaryPath string) string {
 // (HandOverUpgradeWatchdog) and exits, and this waits for that. Errors are
 // logged only: a watchdog launch failure is not fatal to the upgrade itself.
 func (u *AutoUpdater) launchWatchdog() {
-	healthURL := u.watchdogHealthURL
-	if healthURL == "" {
-		healthURL = "http://localhost:8080/health"
+	if u.watchdogHealthURL == "" {
+		log.Printf("[auto-update] WARNING: this daemon serves no /health (REST is off) — the upgrade is not watched, and rollback on failure will not be available; the previous binary stays at %s.old", u.binaryPath)
+		return
 	}
 	cmd := exec.Command(u.binaryPath, // #nosec G204 -- binaryPath is trusted config
 		"upgrade-watchdog",
 		"--binary-path", u.binaryPath,
-		"--health-url", healthURL,
+		"--health-url", u.watchdogHealthURL,
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // detach from parent process group
 	// #3058: the child is detached, so without a file its log output (and

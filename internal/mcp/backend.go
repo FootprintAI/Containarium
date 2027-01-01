@@ -32,6 +32,7 @@ type API interface {
 	ListContainers() (*ListContainersResponse, error)
 	GetContainer(username string) (*GetContainerResponse, error)
 	DeleteContainer(username string, force bool) (*DeleteContainerResponse, error)
+	DeleteContainerOn(username, backendID string, force bool) (*DeleteContainerResponse, error)
 	StartContainer(username string, waitForReady bool) (*StartContainerResponse, error)
 	StopContainer(username string, force bool) (*StopContainerResponse, error)
 	ResizeContainer(username, cpu, memory, disk, memoryRequest, cpuRequest string) (*ResizeContainerResponse, error)
@@ -189,7 +190,7 @@ type API interface {
 	GetLatestRelease() (*LatestReleaseResponse, error)
 	DebugContainer(username string) (*DebugContainerResponse, error)
 	TriggerUpgrade(req TriggerUpgradeRequest) (*TriggerUpgradeResponse, error)
-	GetUpgradeStatus(upgradeID string) (*UpgradeStatusResponse, error)
+	GetUpgradeStatus(upgradeID, backendID string) (*UpgradeStatusResponse, error)
 	// SetMetricsExport / GetMetricsExport (#1069) toggle and inspect
 	// opt-in export of this host's infra metrics to its cloud's native
 	// monitoring. Host-level like GetSystemInfo — the credential probe
@@ -259,7 +260,7 @@ func (cloudClient) TriggerUpgrade(TriggerUpgradeRequest) (*TriggerUpgradeRespons
 	return nil, errUnsupportedOnCloud("upgrade_backend", "the platform operator owns control-plane upgrades")
 }
 
-func (cloudClient) GetUpgradeStatus(string) (*UpgradeStatusResponse, error) {
+func (cloudClient) GetUpgradeStatus(string, string) (*UpgradeStatusResponse, error) {
 	return nil, errUnsupportedOnCloud("get_upgrade_status", "")
 }
 

@@ -27,7 +27,7 @@ CI checks the commands and links on this page against the real CLI
 | Container snapshots | `containarium snapshot create`, `list` and `rollback`. ZFS backends only. | [snapshot.go](../internal/cmd/snapshot.go), [container_rollback.go](../internal/server/container_rollback.go) |
 | Database backups | `containarium backup create`, `verify` and `restore`. These are logical Postgres dumps of tenant databases only (#2372). | [backup_restore.go](../internal/cmd/backup_restore.go), [DB-BACKUP-OPERATIONS.md](DB-BACKUP-OPERATIONS.md) |
 | Host recovery | `containariumd recover` rebuilds the network, pool and profile from a surviving ZFS disk. | [DISASTER-RECOVERY.md](DISASTER-RECOVERY.md) |
-| Fleet deploy script | Copies one binary to the sentinel, the primary and the peers. On the sentinel and primary it keeps the replaced binary as `containariumd.old`, checks health after the restart, and on failure restores `.old` and stops the deploy. It starts no watchdog. | [deploy-binary.sh](../scripts/deploy-binary.sh) |
+| Fleet deploy script | Copies one binary to the sentinel, the primary and the peers. On the sentinel and primary it keeps the replaced binary as `containariumd.old`, checks health after the restart, and on failure restores `.old` and stops the deploy. A primary health answer that still says the daemon is starting does not count as healthy. It starts no watchdog. | [deploy-binary.sh](../scripts/deploy-binary.sh) |
 | Helm upgrade lane | CI installs the previous published chart, upgrades it to the target version, then runs `helm rollback` to the first revision and checks that revision serves again. | [helm-install-upgrade.yml](../.github/workflows/helm-install-upgrade.yml), [helm-install-upgrade.sh](../scripts/ci/helm-install-upgrade.sh) |
 
 Limits a reader needs to know before relying on these:
@@ -42,15 +42,39 @@ Limits a reader needs to know before relying on these:
   is not. After an upgrade that is not watched,
   check `/health` yourself; the previous binary is at
   `/usr/local/bin/containariumd.old` (see [Rollback](#rollback)).
-- **The watchdog needs `systemd-run`, and `/health` on port 8080.** Without a
+- **The watchdog needs `systemd-run` and the daemon's REST port.** Without a
   working `systemd-run` it stays inside the daemon's unit and is stopped with
-  it. If `http://localhost:8080/health` does not answer just before the
-  restart, for example because the daemon runs with another `--http-port`, it
-  does not watch the upgrade at all, rather than undo a good one
-  ([#4768](https://github.com/FootprintAI/Containarium/issues/4768)).
-  Both are written to `upgrade-watchdog.log` as a `WARNING`, and the daemon's
-  journal says that rollback is not available. A reboot of the host within the
-  window also ends the watch.
+  it. With `--rest=false` there is no `/health`, so the upgrade is not watched
+  at all, rather than undo a good one. The daemon's journal then says that
+  rollback is not available. A reboot of the host within the window also ends
+  the watch.
+- **Any `--http-port` works, from the first release with #4768 on.** The daemon
+  passes the watchdog the port it serves. If the new daemon does not listen
+  there, the watchdog asks the ports it does listen on, because the restart can
+  change the port: an edited unit counts from then on, and a port that is only
+  in the saved daemon config is served once the daemon has read it from
+  Postgres. Until then, or if it cannot read it, it serves the default 8080. An
+  answer from another program on the port does not count.
+- **A good release can still be rolled back because of its port** in these cases.
+  Upgrading to a release with #4768:
+  - The port is only in the saved config, another program holds 8080, and the
+    daemon needs more than 90 s to read that config (it waits for the core
+    containers and Postgres first).
+  - The watchdog cannot see the daemon's ports, for example behind a wrapper
+    script, and for more than 90 s the daemon does not serve the port of the
+    one it replaces: the restart changed the port, or the port is only in the
+    saved config. (Another program that answers on that port is then taken for
+    the daemon, and a bad release stays.)
+  - REST was switched off by hand in the saved config, not by a flag.
+
+  Installing an older release that has a working watchdog, from a daemon with
+  #4768 on another port than 8080 (what counts is the version you upgrade *to*):
+  - The same restart changes the port or switches REST off.
+  - The port is only in the saved config, and the start takes more than 90 s or
+    cannot read that config.
+
+  An explicit `--http-port` in the unit, not changed with the upgrade, avoids
+  all of these but the two about REST.
 - **The watchdog gives up after about 5 minutes if it cannot tell.** That is
   when the old daemon still has not stopped, or when `/health` answers but the
   service's main process is not the installed binary (for example a wrapper
@@ -180,8 +204,8 @@ containarium backends upgrade <backend-id> --server http://<host>:8080
 - **The upgrade is asynchronous.** The command returns a job id and the
   daemon restarts. If the version does not change, run
   `containarium backends upgrade-status <job-id>`: it shows whether the upgrade
-  failed, and why. It knows only jobs of the daemon it asks, and only until that
-  daemon restarts. A `--github-tag` download has no overall time limit; it fails
+  failed, and why. For a peer, add its id: `upgrade-status <job-id> <backend-id>`.
+  A job is known only until the daemon that runs it restarts. A `--github-tag` download has no overall time limit; it fails
   after one minute without data. A peer restarts `containarium-tunnel` first, then
   `containarium` (`checkAndUpdate` in [autoupdate.go](../internal/server/autoupdate.go)).
 - **Auto-update writes beside the running binary.** The updater stages
@@ -208,16 +232,23 @@ containarium backends upgrade <backend-id> --server http://<host>:8080
   real unit names; the script's header explains why.
   After each restart the script waits up to `HEALTH_TRIES` x `HEALTH_INTERVAL`
   seconds (defaults 15 x 2, so 30 seconds). The primary passes on the first
-  successful `PRIMARY_HEALTH_URL` check. The sentinel passes only if its unit
-  stays active for the whole window, so a binary that crashes a moment after
-  start is rolled back. A successful sentinel deploy therefore always takes the
-  full window (about 30 seconds by default). Both knobs must be plain decimal
-  integers with no sign and no leading zeros: `HEALTH_TRIES` from 1 to 9999,
+  successful `PRIMARY_HEALTH_URL` check whose body does not say
+  `"starting":true`. A body without that field still counts, so an older
+  release can be deployed. While the daemon says it is still starting, the
+  script waits up to `STARTING_TRIES` x `HEALTH_INTERVAL` (defaults 300 x 2,
+  so 10 minutes), and those probes do not spend `HEALTH_TRIES`. If startup
+  then fails, or the daemon is still starting when that wait ends, `.old` is
+  put back. The sentinel passes only if its unit stays active for the whole
+  window, so a binary that crashes a moment after start is rolled back. A
+  successful sentinel deploy therefore always takes the full window (about 30
+  seconds by default). The knobs must be plain decimal integers with no sign
+  and no leading zeros: `HEALTH_TRIES` and `STARTING_TRIES` from 1 to 9999,
   `HEALTH_INTERVAL` from 0 to 9999 (a bare `0` is valid; `05` is not). The
   script refuses anything else, including an empty value, before its first
   `gcloud` call, and quotes the rejected value in the message. A healthy
-  daemon that needs longer than the window is rolled back too: raise `HEALTH_TRIES` (for example `HEALTH_TRIES=60`) before
-  deploying to a slow host.
+  daemon that needs longer than the window is rolled back too: raise
+  `HEALTH_TRIES` (for example `HEALTH_TRIES=60`) before deploying to a slow
+  host, or `STARTING_TRIES` when startup itself takes longer than 10 minutes.
 - **Kubernetes:** `helm upgrade` with the published chart is what CI tests
   ([helm-install-upgrade.sh](../scripts/ci/helm-install-upgrade.sh)).
 
@@ -382,6 +413,36 @@ containarium backends versions --server http://<host>:8080
 `/usr/local/bin/containariumd` and restart the unit. This is the same thing
 [deploy-binary.sh](../scripts/deploy-binary.sh) does. The release assets are
 listed in [RELEASE-PROCESS.md](RELEASE-PROCESS.md#what-a-tag-push-actually-publishes).
+
+**Tenant loopback block.** A release that blocks tenant connections to the
+host's loopback and metadata address by default (#4828) leaves the firewall
+rules and the boot unit behind when you roll the binary back. An earlier release
+does not read the opt-out file and has no `--disable`, so its boot unit applies
+the rules again at every boot. If you do not want the block after the rollback,
+run this **before** it:
+
+```bash
+sudo containarium hostharden block-tenant-loopback --disable
+```
+
+After the rollback, or after an automatic one, remove the boot unit and the
+rules by hand. A rule or unit that is not there gives an error you can ignore:
+
+```bash
+sudo systemctl disable containarium-tenant-loopback-block.service
+sudo rm /etc/systemd/system/containarium-tenant-loopback-block.service
+sudo systemctl daemon-reload
+match='-p tcp --syn -m owner --gid-owner containarium-tenants --suppl-groups -j REJECT --reject-with tcp-reset'
+sudo iptables -w 5 -D OUTPUT -o lo $match
+sudo iptables -w 5 -D OUTPUT -d 169.254.169.254 $match
+sudo ip6tables -w 5 -D OUTPUT -o lo $match
+sudo ip6tables -w 5 -D OUTPUT -d fd00:ec2::254 $match
+sudo ip6tables -w 5 -D OUTPUT -d fd20:ce::254 $match
+```
+
+The opt-out file stays after `--disable`, so the next upgrade leaves the block
+off; `--enable` turns it on again. Details are in
+[SSH-JUMP-SERVER-SETUP.md](SSH-JUMP-SERVER-SETUP.md#7-blocking-tenant-connections-to-the-host-loopback-and-the-cloud-metadata-address-on-by-default).
 
 **Tenant storage.** This discards everything written since the snapshot.
 The container is left stopped.

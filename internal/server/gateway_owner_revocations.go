@@ -29,9 +29,17 @@ var _ modelgateway.OwnerRevocationChecker = (*auth.PgOwnerRevocationStore)(nil)
 // interface holding a nil pointer, so the gateway's `OwnerRevocations == nil`
 // guard would not fire and every keyed model call would dereference nil — the
 // same hazard, same shape, as the gateway's jti revocation wiring.
-func gatewayOwnerRevocations(pg *auth.PgOwnerRevocationStore) modelgateway.OwnerRevocationChecker {
+//
+// With failClosed there is no in-memory stand-in: it always answers "nothing
+// revoked", also for an owner revoked before the restart. No store is returned,
+// and the gateway then refuses every call whose token names a key owner.
+func gatewayOwnerRevocations(pg *auth.PgOwnerRevocationStore, failClosed bool) modelgateway.OwnerRevocationChecker {
 	if pg != nil {
 		return pg
+	}
+	if failClosed {
+		log.Printf("Warning: model-gateway has no durable owner-revocation store and fail-closed is on: every call whose token names a key owner is refused until a restart opens the store")
+		return nil
 	}
 	log.Printf("Warning: model-gateway owner revocations are in-memory (no Postgres) — a daemon restart forgets them, so a token minted before its owner's key was removed can resolve through the daemon-global key again after a restart")
 	return modelgateway.NewMemOwnerRevocations()
