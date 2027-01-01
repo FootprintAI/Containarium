@@ -85,6 +85,10 @@ type PendingCreation struct {
 	// reported success, so a delete that fails no longer reverts the
 	// cancellation (#4838).
 	cancelKept bool
+	// deletes counts the deletes that met this create and still run, and
+	// deletesEnded is closed when none does. Guarded by pendingMu.
+	deletes      int
+	deletesEnded chan struct{}
 	// seq orders this create among the daemon's creates, forwarded ones
 	// included (nextForwardedCreationSeq).
 	seq uint64
@@ -1251,6 +1255,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// GetContainer/ListContainers keep answering CREATING or
 			// PROVISIONING until the box is as usable as a sync create's
 			// answer says it is (#4251).
+			s.awaitDeletes(req.Username)
 			s.pendingMu.Lock()
 			pending, exists := s.pendingCreations[req.Username]
 			cancelled := exists && pending.Cancelled
@@ -2039,6 +2044,7 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 	// like a genuine create bug. Marking first (not after) matters: the
 	// misleading exec errors are produced by the delete itself.
 	claim := s.claimCreation(req.Username)
+	defer s.releaseClaim(claim)
 	cancelledCreate := claim.now
 	if cancelledCreate {
 		log.Printf("Delete for %q arrived while its creation was still provisioning; cancelling the create", req.Username)
@@ -2057,6 +2063,10 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		// be undone by an overlapping one that fails.
 		if err == nil {
 			s.keepCancellation(claim.entry)
+			// The newer create left nothing, so nothing is left to tell apart.
+			if newer.onlyOlder {
+				s.forgetForwardedCreation(req.Username, fwdRec)
+			}
 		}
 	}()
 	createInFlight := cancelledCreate || cancelling != nil
@@ -2148,12 +2158,13 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 				// Nothing was deleted here, so a delete that overlaps this one
 				// while the peers are asked is not held up by it.
 				s.settleDelete(req.Username, deleteSeq, true)
-				d, refused = s.choosePeerDelete(ctx, req, fwdRec, olderBoxes)
+				if d, refused = s.choosePeerDelete(ctx, req, fwdRec, olderBoxes); d.dropRecord {
+					s.forgetForwardedCreation(req.Username, fwdRec)
+				}
 			case newer.onlyOlder && !claim.kept:
 				// Cancelling the older create is the delete, also when another
 				// delete that has not ended did it. Once one has succeeded,
 				// reads report the peers' boxes and the usual rules apply.
-				s.forgetForwardedCreation(req.Username, fwdRec)
 				d, refused = peerDelete{unchecked: d.unchecked}, nil
 				endsOlder = claim.entry != nil
 			}
@@ -2172,6 +2183,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 					s.uncancelPendingCreation(req.Username, cancelledCreate)
 					return nil, fwdErr
 				}
+				if d.createGone {
+					s.forgetForwardedCreation(req.Username, fwdRec)
+				}
 				deletedOn = d.backendID
 				return &pb.DeleteContainerResponse{
 					Message:                    d.message(req.Username),
@@ -2185,8 +2199,11 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 			// on a real container.
 			if len(d.unchecked) > 0 {
 				s.uncancelPendingCreation(req.Username, cancelledCreate)
-				return nil, fmt.Errorf("cannot confirm delete for %q: %d backend(s) unreachable (%q)",
-					req.Username, len(d.unchecked), d.unchecked[0].Reason)
+				endsHere := ""
+				if endsOlder {
+					endsHere = s.localBackendID()
+				}
+				return nil, cannotConfirmDelete(req.Username, d.unchecked, endsHere)
 			}
 		}
 		// The create failed and left no instance: clearing its ERROR is all
@@ -2387,7 +2404,9 @@ func (s *ContainerServer) finishPublishedCreation(username string, read *Pending
 // of a failure, and Get/List stop reporting CREATING for a box that is being
 // torn down.
 func (s *ContainerServer) cancelPendingCreation(username string) bool {
-	return s.claimCreation(username).now
+	claim := s.claimCreation(username)
+	s.releaseClaim(claim)
+	return claim.now
 }
 
 // creationClaim is what a delete finds of the user's unfinished async create.
@@ -2417,7 +2436,8 @@ func (s *ContainerServer) newerCreatePeer(username string) string {
 }
 
 // claimCreation cancels the user's in-flight create and reads it in one locked
-// step: the creating goroutine may drop a cancelled entry at any moment.
+// step: the creating goroutine may drop a cancelled entry at any moment. Until
+// releaseClaim, that goroutine waits for the delete once it has finished.
 func (s *ContainerServer) claimCreation(username string) creationClaim {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
@@ -2427,7 +2447,43 @@ func (s *ContainerServer) claimCreation(username string) creationClaim {
 	}
 	claim := creationClaim{now: !p.Cancelled, entry: p, superseded: p.superseded, newerPeer: p.newerPeer, kept: p.cancelKept}
 	p.Cancelled = true
+	if p.deletes == 0 {
+		p.deletesEnded = make(chan struct{})
+	}
+	p.deletes++
 	return claim
+}
+
+// releaseClaim ends what claimCreation began, once the delete has kept or
+// reverted the cancellation.
+func (s *ContainerServer) releaseClaim(claim creationClaim) {
+	if claim.entry == nil {
+		return
+	}
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if claim.entry.deletes--; claim.entry.deletes == 0 {
+		close(claim.entry.deletesEnded)
+	}
+}
+
+// awaitDeletes returns once no delete that met the user's unfinished async
+// create still runs. The create has finished and is about to act on its
+// cancellation, which a delete that is refused takes back: acting on it earlier
+// would remove the box although nothing was deleted (#4894).
+func (s *ContainerServer) awaitDeletes(username string) {
+	for {
+		s.pendingMu.RLock()
+		var ended chan struct{}
+		if p := s.pendingCreations[username]; p != nil && p.deletes > 0 {
+			ended = p.deletesEnded
+		}
+		s.pendingMu.RUnlock()
+		if ended == nil {
+			return
+		}
+		<-ended
+	}
 }
 
 // beginForwardedCreate counts, on the user's unfinished async create, a newer

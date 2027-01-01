@@ -110,6 +110,14 @@ type peerDelete struct {
 	createOnly bool
 	// newerBox: a box known to be newer than the create on record is listed.
 	newerBox bool
+	// createGone: the peer of the create on record has nothing of it. The record
+	// goes once the delete has succeeded; a refused one leaves it, as the next
+	// needs it to tell a newer box from an older one (#4894).
+	createGone bool
+	// dropRecord, with a refusal: the next delete goes by what is listed, without
+	// the record. Not while an older create runs here, when nothing listed
+	// elsewhere is meant.
+	dropRecord bool
 	// unansweredCreate is set when a forced delete removes an older box without
 	// an answer from the newer create's peer (#4794).
 	unansweredCreate string
@@ -142,9 +150,10 @@ func (s *ContainerServer) choosePeerDelete(ctx context.Context, req *pb.DeleteCo
 		switch {
 		case gone:
 			// The create left nothing, so a listed box is what a read reports.
-			s.forgetForwardedCreation(req.Username, rec)
+			d.createGone = true
 			if ch.order == boxOfCreate {
 				// Until now a read named the create's backend.
+				d.dropRecord = true
 				return d, status.Errorf(codes.Unavailable, "nothing was deleted for %q: backend %q no longer has its box, and another box is listed on %s; read it again, then try again", req.Username, rec.backendID, quotedList(others))
 			}
 			d.backendID, ch.candidates = others[0], others
@@ -242,6 +251,21 @@ func (s *ContainerServer) chooseNewerPeerDelete(ctx context.Context, req *pb.Del
 		}
 	}
 	return n, nil
+}
+
+// cannotConfirmDelete refuses a delete that found no box while unchecked could
+// not be listed. endsHere names this daemon when an older create still runs on
+// it, which a delete of its own box ends.
+func cannotConfirmDelete(username string, unchecked []UnreachablePeer, endsHere string) error {
+	ids := make([]string, len(unchecked))
+	for i, u := range unchecked {
+		ids[i] = u.BackendID
+	}
+	hint := ""
+	if endsHere != "" {
+		hint = fmt.Sprintf(": try again once all answer, or name this daemon, %q, to end only the older create that still runs on it (backend_id in the API and the MCP tool, --backend-id in the CLI)", endsHere)
+	}
+	return fmt.Errorf("cannot confirm delete for %q: %d backend(s) unreachable: %s (%q)%s", username, len(unchecked), quotedList(ids), unchecked[0].Reason, hint)
 }
 
 // moreThanOneBox refuses a delete that several backends' boxes could be meant by.

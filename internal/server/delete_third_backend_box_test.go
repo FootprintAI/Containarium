@@ -166,7 +166,8 @@ func TestDeleteContainer_TwoAtOnceLeaveAThirdBackendsBox(t *testing.T) {
 	older := aliceCreated(time.Now().Add(-2 * time.Hour))
 	h, sent, _ := olderCreateAndOthers(t, older, peerScript{}, map[string]string{"a": older})
 	// As it is between the first delete's cancelling and its end.
-	h.s.claimCreation("alice")
+	first := h.s.claimCreation("alice")
+	defer h.s.releaseClaim(first)
 
 	deleteAliceOK(t, h.s)
 	if n := sent("a"); n != 0 {
