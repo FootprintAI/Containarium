@@ -2145,6 +2145,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 			d, refused := newer.withoutBoxHere, newer.withoutBoxErr
 			switch {
 			case newerPeer == "":
+				// Nothing was deleted here, so a delete that overlaps this one
+				// while the peers are asked is not held up by it.
+				s.settleDelete(req.Username, deleteSeq, true)
 				d, refused = s.choosePeerDelete(ctx, req, fwdRec, olderBoxes)
 			case newer.onlyOlder && !claim.kept:
 				// Cancelling the older create is the delete, also when another

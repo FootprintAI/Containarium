@@ -133,6 +133,15 @@ func TestDeleteContainer_LeavesAThirdBackendsBoxWhenAnotherCannotBeListed(t *tes
 		t.Errorf("a was sent %d deletes, want none", n)
 	}
 	wantCreatingHere(t, h.s)
+
+	// Naming this daemon ends the older create without asking the others.
+	if _, err := h.s.DeleteContainer(asyncCreateCtx(context.Background()), &pb.DeleteContainerRequest{Username: "alice", BackendId: h.s.localBackendID()}); err != nil {
+		t.Errorf("delete that names this daemon: %v", err)
+	}
+	wantOlderCancelled(t, h.s)
+	if sent("a") != 0 || sent("b") != 0 {
+		t.Errorf("deletes sent: a %d, b %d; want none", sent("a"), sent("b"))
+	}
 }
 
 // The older create makes its box while the peers are asked: that one goes.
