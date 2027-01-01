@@ -218,6 +218,12 @@ func (s *state) remember(token string, e guardrail.VaultEntry) {
 	s.touch(token)
 }
 
+// issued reports whether token is a marker this environment wrote.
+func (s *state) issued(token string) bool {
+	_, ok := s.markers[token]
+	return ok
+}
+
 // touch notes that a known marker was issued or restored today, which is
 // what keeps it from expiring. It appends at most one row per marker per
 // day.
@@ -358,9 +364,15 @@ type callNote struct {
 	// class, as in the record); "" when it scanned it.
 	NotScanned string `json:"not_scanned,omitempty"`
 	// Markers are the placeholders the replacement PostToolUse returned
-	// adds to the result. None of them in the batch means the agent sent
-	// something else. A marker names a type and a keyed hash, no value.
+	// holds more often than the result did. None of them more often in the
+	// batch means the agent sent something else. A marker names a type and a
+	// keyed hash, no value.
 	Markers []string `json:"markers,omitempty"`
+	// Quoted counts those of Markers the result already held.
+	Quoted map[string]int `json:"quoted,omitempty"`
+	// Zeroed: the replacement put 0 in place of a number, which leaves no
+	// marker to look for.
+	Zeroed bool `json:"zeroed,omitempty"`
 	// HiddenValue: a value was replaced that the engine finds only in another
 	// form of the text, so not in what the agent sends, and its marker must be
 	// there (markerExpected).

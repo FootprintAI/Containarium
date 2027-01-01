@@ -449,7 +449,7 @@ func (c *call) holdsDesignated(ctx context.Context, path string) (bool, error) {
 	byUnit, _, err := findSpans(ctx, c.h.cfg.Engine, &pb.GuardrailScanRequest{
 		Kinds: scanKinds,
 		Units: []*pb.GuardrailTextUnit{{UnitId: unitid.Build(0, path), Text: strings.ToValidUTF8(string(b), "\uFFFD")}},
-	})
+	}, c.state.issued)
 	if err != nil {
 		return false, errors.New(engineFailureCause(err))
 	}

@@ -375,7 +375,7 @@ func TestTextScope_UnitsAreUTF8(t *testing.T) {
 func TestTextScope_LongKeyIsScanned(t *testing.T) {
 	h, dir := newHandler(t, nil)
 	resultText(t, h, "FutureTool", `{`+q(synthKey+strings.Repeat("A", 300))+`:1}`)
-	if !hasRow(spoolRows(t, dir), pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_RECORDED, "AWS_ACCESS_KEY_ID") {
+	if !hasRow(spoolRows(t, dir), pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED, "AWS_ACCESS_KEY_ID") {
 		t.Error("the finding in the key was not recorded")
 	}
 }
