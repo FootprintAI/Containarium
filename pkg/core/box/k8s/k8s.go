@@ -348,7 +348,14 @@ func (b *Backend) Create(ctx context.Context, spec box.BoxSpec) (*box.BoxStatus,
 		return nil, fmt.Errorf("k8s: ensure namespace: %w", err)
 	}
 	// Before any Secret below is reused (#4878).
-	if err := b.takeOverUnfinishedDelete(ctx, tenant); err != nil {
+	giveBack, err := b.takeOverUnfinishedDelete(ctx, tenant)
+	sandboxMade := false
+	defer func() {
+		if !sandboxMade {
+			giveBack()
+		}
+	}()
+	if err != nil {
 		return nil, fmt.Errorf("k8s: take over an unfinished delete: %w", err)
 	}
 	// Provision the data PVC before the Sandbox so the pod can mount it on
@@ -387,6 +394,7 @@ func (b *Backend) Create(ctx context.Context, spec box.BoxSpec) (*box.BoxStatus,
 	if _, err := b.sandboxes.AgentsV1beta1().Sandboxes(ns).Create(ctx, sandboxObject(ns, spec, storageClass != "", b.memDefaults(), opts), metav1.CreateOptions{}); ignoreExists(err) != nil {
 		return nil, fmt.Errorf("k8s: ensure sandbox: %w", err)
 	}
+	sandboxMade = true
 	// Program the SSH gateway so username=<tenant> routes to this box (no-op
 	// when the gateway isn't configured).
 	if err := b.router.ProgramRoute(ctx, tenant, routeKeys); err != nil {
@@ -452,6 +460,13 @@ func (b *Backend) statusOf(tenant string, sb *sandboxv1beta1.Sandbox) *box.BoxSt
 // namespace (original behaviour, backward compat).
 func (b *Backend) Delete(ctx context.Context, ref box.BoxRef, force bool) error {
 	ns := b.namespaceFor(ref.Tenant)
+	// Recorded before anything is removed, so that a repeat can finish it once
+	// the Sandbox is gone. Deleting the whole namespace needs no record.
+	if b.cfg.StorageClass != "" {
+		if err := b.setUnfinishedDelete(ctx, ref.Tenant, true); err != nil {
+			return fmt.Errorf("k8s: record the delete: %w", err)
+		}
+	}
 	if err := b.router.RemoveRoute(ctx, ref.Tenant); err != nil {
 		return fmt.Errorf("k8s: delete gateway pipe: %w", err)
 	}
@@ -463,28 +478,31 @@ func (b *Backend) Delete(ctx context.Context, ref box.BoxRef, force bool) error 
 		}
 		return err
 	}
-	// Recorded first, so that a repeat can finish it once the Sandbox is gone.
-	if err := b.setUnfinishedDelete(ctx, ref.Tenant, true); err != nil {
-		return fmt.Errorf("k8s: record the delete: %w", err)
-	}
 	// Persistent storage: delete compute objects individually; keep namespace+PVC.
 	// Deleting the Sandbox cascades to its controller-owned children (pod +
 	// headless Service) via owner references; the daemon-owned data PVC carries
 	// no owner reference and survives.
+	if err := ignoreNotFound(b.sandboxes.AgentsV1beta1().Sandboxes(ns).Delete(ctx, sandboxName, metav1.DeleteOptions{})); err != nil {
+		return err
+	}
+	return b.deleteLeftovers(ctx, ref.Tenant)
+}
+
+// deleteLeftovers is Delete past the Sandbox: the box's other objects, then the
+// record of the delete.
+func (b *Backend) deleteLeftovers(ctx context.Context, tenant string) error {
+	ns := b.namespaceFor(tenant)
 	dels := []func() error{
-		func() error {
-			return ignoreNotFound(b.sandboxes.AgentsV1beta1().Sandboxes(ns).Delete(ctx, sandboxName, metav1.DeleteOptions{}))
-		},
 		func() error {
 			return ignoreNotFound(b.clientset.NetworkingV1().NetworkPolicies(ns).Delete(ctx, "default-deny", metav1.DeleteOptions{}))
 		},
 		func() error {
-			return ignoreNotFound(b.clientset.CoreV1().Secrets(ns).Delete(ctx, secretName(ref.Tenant), metav1.DeleteOptions{}))
+			return ignoreNotFound(b.clientset.CoreV1().Secrets(ns).Delete(ctx, secretName(tenant), metav1.DeleteOptions{}))
 		},
 		func() error {
-			return ignoreNotFound(b.clientset.CoreV1().Secrets(ns).Delete(ctx, hostKeySecretName(ref.Tenant), metav1.DeleteOptions{}))
+			return ignoreNotFound(b.clientset.CoreV1().Secrets(ns).Delete(ctx, hostKeySecretName(tenant), metav1.DeleteOptions{}))
 		},
-		func() error { return b.setUnfinishedDelete(ctx, ref.Tenant, false) },
+		func() error { return b.setUnfinishedDelete(ctx, tenant, false) },
 	}
 	for _, del := range dels {
 		if err := del(); err != nil {

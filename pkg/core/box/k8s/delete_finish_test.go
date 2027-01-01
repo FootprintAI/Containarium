@@ -10,6 +10,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 	sandboxfake "sigs.k8s.io/agent-sandbox/clients/k8s/clientset/versioned/fake"
@@ -134,9 +136,13 @@ func TestFinishDelete_NothingUnfinished(t *testing.T) {
 	wantFinish(t, b, "alice", false)
 }
 
-// The box is not touched when the delete cannot be recorded.
+// The box is not touched, nor its SSH route, when the delete cannot be recorded.
 func TestDelete_NotRecorded(t *testing.T) {
-	b, cs, _ := finishBackend()
+	cs := fake.NewSimpleClientset()
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{pipeGVR: "PipeList"})
+	b := NewWithClients(cs, sandboxfake.NewSimpleClientset(), dyn,
+		Config{BoxImage: "box", StorageClass: "standard", GatewayNamespace: "gateway"})
 	ref := box.BoxRef{Tenant: "alice"}
 	mustCreate(t, b, "alice")
 	failOnce(&cs.Fake, "patch", "namespaces", "")
@@ -145,6 +151,9 @@ func TestDelete_NotRecorded(t *testing.T) {
 	}
 	if st, err := b.Get(context.Background(), ref); err != nil || st == nil {
 		t.Errorf("Get = %v, %v; want the box", st, err)
+	}
+	if _, err := dyn.Resource(pipeGVR).Namespace("gateway").Get(context.Background(), pipeName("alice"), metav1.GetOptions{}); err != nil {
+		t.Errorf("the box lost its route: %v", err)
 	}
 }
 
@@ -189,7 +198,12 @@ func TestCreate_WaitsForFinishDelete(t *testing.T) {
 	}
 
 	created := make(chan error, 1)
-	sc.PrependReactor("delete", "sandboxes", func(k8stesting.Action) (bool, runtime.Object, error) {
+	started := false
+	sc.PrependReactor("get", "sandboxes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if started {
+			return false, nil, nil
+		}
+		started = true
 		go func() {
 			_, err := b.Create(context.Background(), box.BoxSpec{Ref: ref, Image: "x"})
 			created <- err
@@ -198,6 +212,9 @@ func TestCreate_WaitsForFinishDelete(t *testing.T) {
 		return false, nil, nil
 	})
 	wantFinish(t, b, "alice", true)
+	if !started {
+		t.Fatal("FinishDelete never looked for the Sandbox")
+	}
 	if err := <-created; err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -214,5 +231,82 @@ func TestFinishDelete_CannotTell(t *testing.T) {
 	})
 	if done, err := b.FinishDelete(context.Background(), box.BoxRef{Tenant: "alice"}); err == nil || done {
 		t.Errorf("FinishDelete = %v, %v; want an error", done, err)
+	}
+}
+
+// A create that took over what a partial delete left, and then failed before it
+// made its Sandbox, leaves that delete to be finished.
+func TestFinishDelete_AfterACreateThatFailed(t *testing.T) {
+	for _, resource := range []string{"persistentvolumeclaims", "secrets", "networkpolicies", "sandboxes"} {
+		t.Run(resource, func(t *testing.T) {
+			b, cs, sc := finishBackend()
+			ref := box.BoxRef{Tenant: "alice"}
+			mustCreate(t, b, "alice")
+			failOnce(&cs.Fake, "delete", "secrets", hostKeySecretName("alice"))
+			if err := b.Delete(context.Background(), ref, true); err == nil {
+				t.Fatal("Delete succeeded")
+			}
+			f := &cs.Fake
+			if resource == "sandboxes" {
+				f = &sc.Fake
+			}
+			failOnce(f, "create", resource, "")
+			if _, err := b.Create(context.Background(), box.BoxSpec{Ref: ref, Image: "x"}); !errors.Is(err, errAPI) {
+				t.Fatalf("Create = %v, want the API error", err)
+			}
+
+			wantFinish(t, b, "alice", true)
+			if s, p := leftOf(t, cs, "alice"); s != 0 || p != 0 {
+				t.Errorf("%d secrets and %d policies left, want none", s, p)
+			}
+		})
+	}
+}
+
+// A create that took nothing over records no delete when it fails.
+func TestFinishDelete_CreateRecordsNoDeleteOfItsOwn(t *testing.T) {
+	b, _, sc := finishBackend()
+	ref := box.BoxRef{Tenant: "alice"}
+	failOnce(&sc.Fake, "create", "sandboxes", "")
+	if _, err := b.Create(context.Background(), box.BoxSpec{Ref: ref, Image: "x"}); err == nil {
+		t.Fatal("Create succeeded")
+	}
+	wantFinish(t, b, "alice", false)
+}
+
+// A Sandbox made by another process after the caller found none, or one whose
+// own delete failed, is not FinishDelete's to remove.
+func TestFinishDelete_LeavesABoxThatExists(t *testing.T) {
+	b, cs, sc := finishBackend()
+	ref := box.BoxRef{Tenant: "alice"}
+	mustCreate(t, b, "alice")
+	failOnce(&sc.Fake, "delete", "sandboxes", "")
+	if err := b.Delete(context.Background(), ref, true); !errors.Is(err, errAPI) {
+		t.Fatalf("Delete = %v, want the API error", err)
+	}
+
+	wantFinish(t, b, "alice", false)
+	if st, err := b.Get(context.Background(), ref); err != nil || st == nil {
+		t.Errorf("Get = %v, %v; want the box", st, err)
+	}
+	if s, p := leftOf(t, cs, "alice"); s != 2 || p != 1 {
+		t.Errorf("%d secrets and %d policies, want 2 and 1", s, p)
+	}
+}
+
+// Nor is one made after FinishDelete looked.
+func TestFinishDelete_NeverDeletesASandbox(t *testing.T) {
+	b, cs, sc := finishBackend()
+	mustCreate(t, b, "alice")
+	failOnce(&cs.Fake, "delete", "secrets", "")
+	if err := b.Delete(context.Background(), box.BoxRef{Tenant: "alice"}, true); err == nil {
+		t.Fatal("Delete succeeded")
+	}
+	sc.ClearActions()
+	wantFinish(t, b, "alice", true)
+	for _, a := range sc.Actions() {
+		if a.GetVerb() == "delete" {
+			t.Errorf("FinishDelete deleted a %s", a.GetResource().Resource)
+		}
 	}
 }

@@ -332,7 +332,8 @@ type TTLCapable interface {
 // DeleteFinisher is an optional capability: a backend whose Delete can fail
 // after the box is gone, so that Get no longer finds it, implements it.
 // FinishDelete removes what such a delete left and reports whether there was
-// one; what belongs to a create in progress is not touched.
+// one. It touches neither a box that exists nor what belongs to a create in
+// progress.
 type DeleteFinisher interface {
 	FinishDelete(ctx context.Context, ref BoxRef) (bool, error)
 }
