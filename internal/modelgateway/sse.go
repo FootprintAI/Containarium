@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"strings"
+	"time"
 )
 
 // SSE (server-sent events) interception for the OpenAI-compatible streaming
@@ -363,6 +364,52 @@ func normalizeNonStreamToolFinish(decoded map[string]any) bool {
 // whole. Generated images arrive as a single event of many MiB.
 const maxSSELine = 32 * 1024 * 1024
 
+// toolTurnUsageWait bounds how long the end of a tool turn waits for the usage
+// event an OpenAI-compatible upstream sends after the finish chunk. An upstream
+// that sends one sends it at once; one that leaves the stream open instead
+// (Gemini) costs the client this much and no more.
+const toolTurnUsageWait = time.Second
+
+// trailingUsage reads what the upstream sends after a tool turn's finish chunk
+// until the usage event, and returns that event's payload and usage. Everything
+// else is dropped: the turn is over. It returns nothing when the stream ends
+// first or toolTurnUsageWait passes. It closes src either way, so its reader
+// goroutine ends, and the caller must not use sc afterwards.
+func trailingUsage(sc *bufio.Scanner, src io.Closer) (string, sseChunk) {
+	type event struct {
+		payload string
+		ch      sseChunk
+	}
+	found := make(chan event, 1)
+	go func() {
+		defer close(found)
+		for sc.Scan() {
+			payload, ok := strings.CutPrefix(strings.TrimSpace(sc.Text()), "data:")
+			if !ok {
+				continue
+			}
+			payload = strings.TrimSpace(payload)
+			if payload == "[DONE]" {
+				return
+			}
+			var ch sseChunk
+			if json.Unmarshal([]byte(payload), &ch) == nil && ch.usage() != nil {
+				found <- event{payload, ch}
+				return
+			}
+		}
+	}()
+	t := time.NewTimer(toolTurnUsageWait)
+	defer t.Stop()
+	defer func() { _ = src.Close() }()
+	select {
+	case e := <-found:
+		return e.payload, e.ch
+	case <-t.C:
+		return "", sseChunk{}
+	}
+}
+
 // filterSSEStream copies an OpenAI-style SSE stream from src to dst, holding
 // back the trailing window so a system-prompt leak is redacted before emission,
 // and invoking onUsage with any final usage block. Content is re-emitted as
@@ -421,6 +468,32 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 		return err
 	}
 
+	// endToolTurn writes the last event of a tool turn together with any usage
+	// that follows it and [DONE], in ONE write: the agent client stops draining
+	// right after the tool call, so a separate write could block forever. final
+	// is a complete event without its trailing newlines; ch is the chunk it came
+	// from, which may already carry the usage.
+	endToolTurn := func(final string, ch sseChunk) error {
+		out := final + "\n\n"
+		if ch.usage() == nil {
+			if payload, uc := trailingUsage(sc, src); uc.usage() != nil {
+				lastUsage, haveUsage = parse(map[string]any{"usage": uc.usage()}), true
+				if len(uc.Choices) == 0 {
+					out += "data: " + payload + "\n\n"
+				} else if ub, err := json.Marshal(uc.usage()); err == nil {
+					// The event carries more than usage: pass on the usage only.
+					c := newChunk()
+					c.Usage = ub
+					b, _ := json.Marshal(c)
+					out += "data: " + string(b) + "\n\n"
+				}
+			}
+		}
+		doneSent = true
+		_, err := dst.Write([]byte(out + "data: [DONE]\n\n"))
+		return err
+	}
+
 	var loopErr error
 	for sc.Scan() {
 		line := sc.Text()
@@ -470,13 +543,7 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 				out = "data: " + normalizeToolFinish(payload)
 			}
 			if sawToolCall && len(ch.Choices) > 0 && ch.Choices[0].FinishReason != nil {
-				// Tool turn ending: coalesce [DONE] into the SAME write — the agent
-				// client stops draining right after the tool_call, so a separate
-				// [DONE] write would block (deadlock). Then close.
-				if _, err := dst.Write([]byte(out + "\n" + "data: [DONE]\n\n")); err != nil {
-					loopErr = err
-				}
-				doneSent = true
+				loopErr = endToolTurn(out, ch)
 				break
 			}
 			if _, err := dst.Write([]byte(out + "\n")); err != nil {
@@ -507,17 +574,13 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 				emitted.WriteString(pending.String())
 				pending.Reset()
 			}
-			tcOut := "data: " + normalizeToolFinish(standardizeToolCalls(payload)) + "\n\n"
+			tcOut := "data: " + normalizeToolFinish(standardizeToolCalls(payload))
 			if len(ch.Choices) > 0 && ch.Choices[0].FinishReason != nil {
-				// tool_call + finish in one chunk: append [DONE] to the SAME write so
-				// the client receives both before it stops draining, then close.
-				if _, err := dst.Write([]byte(tcOut + "data: [DONE]\n\n")); err != nil {
-					loopErr = err
-				}
-				doneSent = true
+				// tool_call + finish in one chunk.
+				loopErr = endToolTurn(tcOut, ch)
 				break
 			}
-			if _, err := dst.Write([]byte(tcOut)); err != nil {
+			if _, err := dst.Write([]byte(tcOut + "\n\n")); err != nil {
 				loopErr = err
 				break
 			}
@@ -568,26 +631,23 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 				}
 			}
 			eb, _ := json.Marshal(c)
-			envOut := "data: " + string(eb) + "\n\n"
+			envOut := "data: " + string(eb)
 			if finish != nil && sawToolCall {
-				// Separate finish chunk on a tool turn: coalesce [DONE] into the SAME
-				// write so the client receives it before it stops draining (a separate
-				// write would block on the non-draining client), then close. Content
-				// turns drain fully, so they fall through (preserving trailing usage).
-				if _, err := dst.Write([]byte(envOut + "data: [DONE]\n\n")); err != nil {
-					loopErr = err
-				}
-				doneSent = true
+				// Separate finish chunk on a tool turn. Content turns drain
+				// fully, so they fall through (preserving trailing usage).
+				loopErr = endToolTurn(envOut, ch)
 				break
 			}
-			if _, err := dst.Write([]byte(envOut)); err != nil {
+			if _, err := dst.Write([]byte(envOut + "\n\n")); err != nil {
 				loopErr = err
 				break
 			}
 		}
 	}
 
-	if loopErr == nil && errors.Is(sc.Err(), context.Canceled) {
+	// doneSent: the turn ended in endToolTurn, which may have left sc to its
+	// reader goroutine; the stream is complete and sc has nothing to add.
+	if loopErr == nil && !doneSent && errors.Is(sc.Err(), context.Canceled) {
 		// The caller went away. Ending the stream normally would count a call
 		// that was cut as completed.
 		loopErr = sc.Err()
@@ -596,7 +656,7 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 	if loopErr == nil && !redacted {
 		_ = writeContent(pending.String())
 	}
-	if loopErr == nil && errors.Is(sc.Err(), bufio.ErrTooLong) {
+	if loopErr == nil && !doneSent && errors.Is(sc.Err(), bufio.ErrTooLong) {
 		loopErr = fmt.Errorf("upstream stream event exceeds %d MiB", maxSSELine>>20)
 		log.Printf("[model-gateway] %v; stream cut", loopErr)
 	}

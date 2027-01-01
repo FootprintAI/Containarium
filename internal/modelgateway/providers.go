@@ -261,9 +261,7 @@ func ProvidersFromEnv(environ []string) (map[string]*Provider, error) {
 		}
 		out[name] = NewOpenAICompatibleProvider(name, v)
 		if restrict {
-			// With and without /v1: a client whose base URL is the bare provider
-			// (the LibreChat recipe) calls /chat/completions.
-			out[name].allow = append(openAICompatibleAllowList("/v1"), openAICompatibleAllowList("")...)
+			out[name].allow = registeredAllowList()
 		}
 	}
 	return out, nil
