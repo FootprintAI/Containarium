@@ -185,7 +185,8 @@ func TestCreateCollaboratorUser_TimedOutCreateSparesAccountsNotOurs(t *testing.T
 }
 
 // A remove holds a slot too, so its in-box commands are bounded as well. The
-// host-side revocation and the row removal still happen.
+// host-side revocation still happens; the row stays, as the account in the box
+// is not confirmed gone.
 func TestRemoveCollaborator_HungInBoxCommandStillRevokes(t *testing.T) {
 	shrinkCollaboratorBounds(t, 5*time.Second, 5*time.Second, 100*time.Millisecond)
 	jumpDeleted, rowRemoved, unlocked := 0, 0, 0
@@ -195,20 +196,21 @@ func TestRemoveCollaborator_HungInBoxCommandStillRevokes(t *testing.T) {
 	fake := newHangingBackend(t, "userdel")
 	cm := &CollaboratorManager{manager: &Manager{incus: fake},
 		removeRow:   func(context.Context, string, string) error { rowRemoved++; return nil },
+		markPending: func(context.Context, string, string) error { return nil },
 		lockAccount: func(context.Context, string, string) (func(), error) { return func() { unlocked++ }, nil }}
 
 	done := make(chan error, 1)
 	go func() { done <- cm.RemoveCollaborator(rbOwner, "alice") }()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatalf("remove: %v", err)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("remove err = %v, want a deadline error", err)
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("the remove did not return within its bound")
 	}
-	if jumpDeleted != 1 || rowRemoved != 1 || unlocked != 1 {
-		t.Errorf("jump account deletions, row removals, unlocks = %d, %d, %d; want 1 each", jumpDeleted, rowRemoved, unlocked)
+	if jumpDeleted != 1 || rowRemoved != 0 || unlocked != 1 {
+		t.Errorf("jump account deletions, row removals, unlocks = %d, %d, %d; want 1, 0, 1", jumpDeleted, rowRemoved, unlocked)
 	}
 }
 

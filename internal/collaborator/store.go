@@ -33,6 +33,10 @@ type Collaborator struct {
 	CreatedBy            string
 	HasSudo              bool // Full sudo access (not just su - owner)
 	HasContainerRuntime  bool // Docker/podman group membership
+	// RemovalPending: a removal was asked for and the accounts are not yet
+	// confirmed gone. The row stays so the removal can be retried; it grants
+	// nothing.
+	RemovalPending bool
 }
 
 // Store handles persistent storage of collaborators using PostgreSQL
@@ -123,6 +127,7 @@ func (s *Store) initSchema(ctx context.Context) error {
 
 		ALTER TABLE collaborators ADD COLUMN IF NOT EXISTS has_sudo BOOLEAN DEFAULT FALSE;
 		ALTER TABLE collaborators ADD COLUMN IF NOT EXISTS has_container_runtime BOOLEAN DEFAULT FALSE;
+		ALTER TABLE collaborators ADD COLUMN IF NOT EXISTS removal_pending BOOLEAN NOT NULL DEFAULT FALSE;
 	`
 
 	_, err := s.pool.Exec(ctx, schema)
@@ -170,7 +175,7 @@ func (s *Store) Add(ctx context.Context, c *Collaborator) error {
 // Get retrieves a collaborator by container name and collaborator username
 func (s *Store) Get(ctx context.Context, containerName, collaboratorUsername string) (*Collaborator, error) {
 	query := `
-		SELECT id, container_name, owner_username, collaborator_username, account_name, ssh_public_key, created_at, created_by, COALESCE(has_sudo, false), COALESCE(has_container_runtime, false)
+		SELECT id, container_name, owner_username, collaborator_username, account_name, ssh_public_key, created_at, created_by, COALESCE(has_sudo, false), COALESCE(has_container_runtime, false), removal_pending
 		FROM collaborators
 		WHERE container_name = $1 AND collaborator_username = $2
 	`
@@ -189,6 +194,7 @@ func (s *Store) Get(ctx context.Context, containerName, collaboratorUsername str
 		&createdBy,
 		&c.HasSudo,
 		&c.HasContainerRuntime,
+		&c.RemovalPending,
 	)
 
 	if err != nil {
@@ -208,7 +214,7 @@ func (s *Store) Get(ctx context.Context, containerName, collaboratorUsername str
 // List retrieves all collaborators for a container
 func (s *Store) List(ctx context.Context, containerName string) ([]*Collaborator, error) {
 	query := `
-		SELECT id, container_name, owner_username, collaborator_username, account_name, ssh_public_key, created_at, created_by, COALESCE(has_sudo, false), COALESCE(has_container_runtime, false)
+		SELECT id, container_name, owner_username, collaborator_username, account_name, ssh_public_key, created_at, created_by, COALESCE(has_sudo, false), COALESCE(has_container_runtime, false), removal_pending
 		FROM collaborators
 		WHERE container_name = $1
 		ORDER BY created_at DESC
@@ -226,7 +232,7 @@ func (s *Store) List(ctx context.Context, containerName string) ([]*Collaborator
 // ListByOwner retrieves all collaborators for containers owned by a user
 func (s *Store) ListByOwner(ctx context.Context, ownerUsername string) ([]*Collaborator, error) {
 	query := `
-		SELECT id, container_name, owner_username, collaborator_username, account_name, ssh_public_key, created_at, created_by, COALESCE(has_sudo, false), COALESCE(has_container_runtime, false)
+		SELECT id, container_name, owner_username, collaborator_username, account_name, ssh_public_key, created_at, created_by, COALESCE(has_sudo, false), COALESCE(has_container_runtime, false), removal_pending
 		FROM collaborators
 		WHERE owner_username = $1
 		ORDER BY created_at DESC
@@ -244,7 +250,7 @@ func (s *Store) ListByOwner(ctx context.Context, ownerUsername string) ([]*Colla
 // ListByCollaborator retrieves all containers a user has access to as a collaborator
 func (s *Store) ListByCollaborator(ctx context.Context, collaboratorUsername string) ([]*Collaborator, error) {
 	query := `
-		SELECT id, container_name, owner_username, collaborator_username, account_name, ssh_public_key, created_at, created_by, COALESCE(has_sudo, false), COALESCE(has_container_runtime, false)
+		SELECT id, container_name, owner_username, collaborator_username, account_name, ssh_public_key, created_at, created_by, COALESCE(has_sudo, false), COALESCE(has_container_runtime, false), removal_pending
 		FROM collaborators
 		WHERE collaborator_username = $1
 		ORDER BY created_at DESC
@@ -262,7 +268,7 @@ func (s *Store) ListByCollaborator(ctx context.Context, collaboratorUsername str
 // ListAll retrieves all collaborators (for sync-accounts recovery)
 func (s *Store) ListAll(ctx context.Context) ([]*Collaborator, error) {
 	query := `
-		SELECT id, container_name, owner_username, collaborator_username, account_name, ssh_public_key, created_at, created_by, COALESCE(has_sudo, false), COALESCE(has_container_runtime, false)
+		SELECT id, container_name, owner_username, collaborator_username, account_name, ssh_public_key, created_at, created_by, COALESCE(has_sudo, false), COALESCE(has_container_runtime, false), removal_pending
 		FROM collaborators
 		ORDER BY created_at DESC
 	`
@@ -274,6 +280,20 @@ func (s *Store) ListAll(ctx context.Context) ([]*Collaborator, error) {
 	defer rows.Close()
 
 	return s.scanCollaborators(rows)
+}
+
+// MarkRemovalPending records that the collaborator is being removed.
+func (s *Store) MarkRemovalPending(ctx context.Context, containerName, collaboratorUsername string) error {
+	result, err := s.pool.Exec(ctx,
+		"UPDATE collaborators SET removal_pending = TRUE WHERE container_name = $1 AND collaborator_username = $2",
+		containerName, collaboratorUsername)
+	if err != nil {
+		return fmt.Errorf("failed to mark collaborator removal: %w", err)
+	}
+	if result.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // Remove removes a collaborator from the database
@@ -336,6 +356,7 @@ func (s *Store) scanCollaborators(rows pgx.Rows) ([]*Collaborator, error) {
 			&createdBy,
 			&c.HasSudo,
 			&c.HasContainerRuntime,
+			&c.RemovalPending,
 		); err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}

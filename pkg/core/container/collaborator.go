@@ -53,6 +53,9 @@ type CollaboratorManager struct {
 	// getRow looks a collaborator up in the database; nil means store.Get.
 	// It is a field so tests can answer without a database.
 	getRow func(ctx context.Context, containerName, collaboratorUsername string) (*collaborator.Collaborator, error)
+	// markPending marks a row as being removed; nil means
+	// store.MarkRemovalPending.
+	markPending func(ctx context.Context, containerName, collaboratorUsername string) error
 	// addRow writes a collaborator row; nil means store.Add.
 	addRow func(ctx context.Context, c *collaborator.Collaborator) error
 	// removeRow deletes a collaborator row; nil means store.Remove.
@@ -187,6 +190,10 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 		return nil, err
 	}
 	defer unlock()
+
+	if err := cm.checkNoPendingRemoval(containerName, collaboratorUsername); err != nil {
+		return nil, err
+	}
 
 	// Step 1: Create collaborator user in the container
 	if err := cm.createCollaboratorUser(containerName, ownerUsername, accountName, keys, grantSudo, grantContainerRuntime, true); err != nil {
@@ -550,7 +557,11 @@ Defaults:%s iolog_file=%%{user}.%%{seq}
 	)
 }
 
-// RemoveCollaborator removes a collaborator from a container
+// RemoveCollaborator removes a collaborator from a container.
+//
+// It succeeds only when the account in the box and the jump-server account are
+// both confirmed gone, or the box itself no longer exists. Otherwise it returns
+// an error and keeps the record, marked removal pending, so the caller retries.
 func (cm *CollaboratorManager) RemoveCollaborator(ownerUsername, collaboratorUsername string) error {
 	containerName := ownerUsername + "-container"
 	accountName := containerName + "-" + collaboratorUsername
@@ -570,16 +581,38 @@ func (cm *CollaboratorManager) RemoveCollaborator(ownerUsername, collaboratorUse
 		defer unlock()
 	}
 
-	// Remove user from container (best effort)
-	box, cancel := cm.inBox(removeStepsTimeout)
-	defer cancel()
-	if err := box.removeCollaboratorUser(containerName, accountName); err != nil {
-		fmt.Printf("Warning: failed to remove user from container: %v\n", err)
+	// Mark first: from here the row grants nothing, also if a step below fails
+	// or the daemon stops half way. A failure to mark does not hold back the
+	// revocation; it is tried again if the removal does not complete.
+	markErr := cm.markRemoval(containerName, collaboratorUsername)
+	if markErr != nil {
+		log.Printf("Warning: mark removal of %q on %q: %v", accountName, containerName, markErr)
 	}
 
-	// Remove jump server account
-	if err := deleteJumpServerAccountFn(accountName, true); err != nil {
-		fmt.Printf("Warning: failed to remove jump server account: %v\n", err)
+	box, cancel := cm.inBox(removeStepsTimeout)
+	defer cancel()
+	boxErr := box.removeCollaboratorUser(containerName, accountName)
+
+	// The jump-server account goes whatever the box step did, and before
+	// anything else asks Incus: a wedged Incus must not keep it alive.
+	jumpErr := deleteJumpServerAccountFn(accountName, true)
+	if jumpErr != nil {
+		jumpErr = fmt.Errorf("jump server account not deleted: %w", jumpErr)
+	}
+
+	if boxErr != nil && cm.boxIsGone(containerName) {
+		boxErr = nil
+	}
+	if boxErr != nil {
+		boxErr = fmt.Errorf("account in the box not confirmed gone: %w", boxErr)
+	}
+	if err := errors.Join(boxErr, jumpErr); err != nil {
+		if markErr != nil {
+			if markErr = cm.markRemoval(containerName, collaboratorUsername); markErr != nil {
+				return fmt.Errorf("removal of %q is not complete, and that could not be recorded, try again: %w", accountName, errors.Join(err, markErr))
+			}
+		}
+		return fmt.Errorf("removal of %q is not complete, try again: %w", accountName, err)
 	}
 
 	// Remove from database
@@ -592,6 +625,56 @@ func (cm *CollaboratorManager) RemoveCollaborator(ownerUsername, collaboratorUse
 	}
 
 	return nil
+}
+
+// ErrRemovalPending refuses an add while an earlier removal is unfinished.
+var ErrRemovalPending = errors.New("an earlier removal of this collaborator is not complete, remove it again first")
+
+func (cm *CollaboratorManager) checkNoPendingRemoval(containerName, collaboratorUsername string) error {
+	getRow := cm.getRow
+	if getRow == nil && cm.store != nil {
+		getRow = cm.store.Get
+	}
+	if getRow == nil {
+		return nil
+	}
+	row, err := getRow(context.Background(), containerName, collaboratorUsername)
+	switch {
+	case errors.Is(err, collaborator.ErrNotFound):
+		return nil
+	case err != nil:
+		return fmt.Errorf("look up collaborator: %w", err)
+	case row != nil && row.RemovalPending:
+		return ErrRemovalPending
+	}
+	return nil
+}
+
+// markRemoval marks the row as being removed, within removeStepsTimeout. No row
+// is nothing to mark.
+func (cm *CollaboratorManager) markRemoval(containerName, collaboratorUsername string) error {
+	mark := cm.markPending
+	if mark == nil && cm.store != nil {
+		mark = cm.store.MarkRemovalPending
+	}
+	if mark == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), removeStepsTimeout)
+	defer cancel()
+	if err := mark(ctx, containerName, collaboratorUsername); err != nil && !errors.Is(err, collaborator.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+// boxIsGone reports that the box does not exist, and so neither does any
+// account in it. A lookup that fails says nothing.
+func (cm *CollaboratorManager) boxIsGone(containerName string) bool {
+	box, cancel := cm.inBox(removeStepsTimeout)
+	defer cancel()
+	_, err := box.manager.incus.GetContainer(containerName)
+	return incus.IsNotFound(err)
 }
 
 // removeCollaboratorUser removes a collaborator user from the container.
@@ -675,7 +758,11 @@ func (cm *CollaboratorManager) ListByCollaborator(ctx context.Context, collabora
 // GetCollaborator returns a specific collaborator
 func (cm *CollaboratorManager) GetCollaborator(ownerUsername, collaboratorUsername string) (*collaborator.Collaborator, error) {
 	containerName := ownerUsername + "-container"
-	return cm.store.Get(context.Background(), containerName, collaboratorUsername)
+	c, err := cm.store.Get(context.Background(), containerName, collaboratorUsername)
+	if err == nil && c.RemovalPending {
+		return nil, collaborator.ErrNotFound
+	}
+	return c, err
 }
 
 // RemoveAllCollaborators removes all collaborators for a container
@@ -744,6 +831,9 @@ func (cm *CollaboratorManager) AccountBoxes() (map[string]string, error) {
 	}
 	pairs := make([][2]string, 0, len(collaborators))
 	for _, c := range collaborators {
+		if c.RemovalPending {
+			continue
+		}
 		pairs = append(pairs, [2]string{c.AccountName, c.ContainerName})
 	}
 	return accountBoxes(pairs), nil
@@ -779,6 +869,10 @@ func (cm *CollaboratorManager) SyncCollaboratorAccounts(verbose, force bool) (re
 	}
 
 	for _, c := range collaborators {
+		if c.RemovalPending {
+			skipped++
+			continue
+		}
 		// Check if jump server account exists
 		if !force && userExists(c.AccountName) {
 			if verbose {
@@ -789,7 +883,7 @@ func (cm *CollaboratorManager) SyncCollaboratorAccounts(verbose, force bool) (re
 		}
 
 		// Create jump server account
-		if err := CreateJumpServerAccount(c.AccountName, c.ContainerName, c.SSHPublicKey, verbose); err != nil {
+		if err := createJumpServerAccountFn(c.AccountName, c.ContainerName, c.SSHPublicKey, verbose); err != nil {
 			if verbose {
 				fmt.Printf("  ✗ Failed to create jump server account for %s: %v\n", c.AccountName, err)
 			}

@@ -177,7 +177,7 @@ jobs:
           # keeps this to the tests that need the database (the rest of
           # pkg/core/container is covered by the ordinary unit lane).
           go test -tags=integration -count=1 -timeout 5m -v ./pkg/core/container/ \
-            -run 'TestAddCollaborator_(PoolSizedConcurrentAddsAllReturn|BurstOfAddsStaysWithinLockConnCap|HungBoxDoesNotBlockOtherBoxes)|TestRemoveCollaborator_(AllSlotsTakenRevokesQuickly|WaitsForAddOfSameAccount)' 2>&1 | tee -a integration.log
+            -run 'TestAddCollaborator_(PoolSizedConcurrentAddsAllReturn|BurstOfAddsStaysWithinLockConnCap|HungBoxDoesNotBlockOtherBoxes)|TestRemoveCollaborator_(AllSlotsTakenRevokesQuickly|WaitsForAddOfSameAccount)|TestPendingRemovalGrantsNothing' 2>&1 | tee -a integration.log
 
           # internal/secrets and internal/app carry their Postgres tests
           # without a build tag, gated on the DSN. Run them here too — they
