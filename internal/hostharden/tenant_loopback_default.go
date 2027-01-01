@@ -152,6 +152,9 @@ func (d tenantDefault) disable() error {
 		for _, rule := range tenantRules(tool) {
 			if err := d.deleteRule(tool, rule); err != nil {
 				errs = append(errs, err)
+				if errors.Is(err, errListedRules) {
+					break // the report already covers every rule of this tool
+				}
 			}
 		}
 	}
@@ -160,7 +163,7 @@ func (d tenantDefault) disable() error {
 
 // deleteRule removes every copy of rule. It succeeds only once the rule is
 // known to be gone: `-C` exit 1, a missing tool, or a deleted group with no
-// tenant rule left in the chain.
+// rule of a tenant rule's shape in the chain.
 func (d tenantDefault) deleteRule(tool string, rule []string) error {
 	const copies = 8
 	for deleted := 0; ; deleted++ {
@@ -172,7 +175,7 @@ func (d tenantDefault) deleteRule(tool string, rule []string) error {
 			case errors.Is(err, exec.ErrNotFound), hasExit && exit.ExitCode() == 1:
 				return nil
 			case hasExit && exit.ExitCode() == 2 && groupAbsent(d.run, TenantGroup):
-				return d.deleteListed(tool)
+				return d.reportListed(tool)
 			}
 			return fmt.Errorf("%s -C: %w: %s", tool, err, strings.TrimSpace(string(out)))
 		}
@@ -185,24 +188,32 @@ func (d tenantDefault) deleteRule(tool string, rule []string) error {
 	}
 }
 
-// deleteListed removes tenant rules by their listed form. Once the group is
-// deleted a rule can no longer be named by it, only by the number -S prints.
-func (d tenantDefault) deleteListed(tool string) error {
-	wait := strconv.Itoa(DefaultXtablesWait)
-	listing, err := d.run(tool, "-w", wait, "-S", "OUTPUT")
+// errListedRules marks rules that are left in place because only their shape
+// says they are tenant rules.
+var errListedRules = errors.New("rules left in place")
+
+// reportListed fails with errListedRules if the chain lists rules of a tenant
+// rule's shape. Once the group is deleted, -S prints only a number for it, and
+// that number may be another group's, so such a rule is the operator's to
+// judge and is never deleted here.
+func (d tenantDefault) reportListed(tool string) error {
+	listing, err := d.run(tool, "-w", strconv.Itoa(DefaultXtablesWait), "-S", "OUTPUT")
 	if err != nil {
 		return fmt.Errorf("%s -S OUTPUT: %w", tool, err)
 	}
+	var found strings.Builder
 	for _, line := range strings.Split(string(listing), "\n") {
-		if !listsTenantRule(line) {
-			continue
-		}
-		args := append([]string{"-w", wait, "-D"}, strings.Fields(line)[1:]...)
-		if out, err := d.run(tool, args...); err != nil {
-			return fmt.Errorf("%s -D (listed rule): %w: %s", tool, err, strings.TrimSpace(string(out)))
+		if listsTenantRule(line) {
+			fmt.Fprintf(&found, "\n  %s %s", tool, strings.TrimSpace(line))
 		}
 	}
-	return nil
+	if found.Len() == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: group %s does not exist, so these %s rules may be the tenant block's or another group's; "+
+		"check each --gid-owner and remove the tenant block's by hand (the same command with -D instead of -A). "+
+		"Setting up a tenant account creates the group again, and a later --disable that succeeds does not show they are gone:%s",
+		errListedRules, TenantGroup, tool, found.String())
 }
 
 func (d tenantDefault) enable() error {

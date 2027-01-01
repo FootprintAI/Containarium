@@ -92,6 +92,10 @@ installs the boot unit.
 removes the rules and the boot unit, and the daemon leaves them off. While that
 file exists this command changes nothing. --enable removes it and applies the
 block again.
+If the ` + hostharden.TenantGroup + ` group was deleted, --disable cannot tell the
+rules from another group's: it leaves them in place, lists them and exits
+non-zero. Remove the right ones by hand; a later --disable that succeeds does
+not show they are gone.
 A metadata rule that cannot be inserted, or IPv6 on lo that cannot be covered
 (loopback or metadata), is a WARNING and a non-zero exit; the rules that did
 go in stay in place and every account still joins the group. Hosts that ran
