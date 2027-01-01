@@ -84,9 +84,9 @@ func (s *ContainerServer) choosePeerBox(authToken, username string, rec *forward
 // proves it, and they are kept apart.
 func userBoxes(containers []incus.ContainerInfo, username string) []incus.ContainerInfo {
 	var boxes []incus.ContainerInfo
-	for _, c := range containers {
-		if c.Name == username+"-container" {
-			boxes = append(boxes, c)
+	for i := range containers {
+		if listedBoxIsOf(&containers[i], username) {
+			boxes = append(boxes, containers[i])
 		}
 	}
 	slices.SortStableFunc(boxes, func(a, b incus.ContainerInfo) int { return strings.Compare(a.BackendID, b.BackendID) })

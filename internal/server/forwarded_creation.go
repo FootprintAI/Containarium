@@ -91,9 +91,9 @@ func (s *ContainerServer) olderBoxBackends(rec *forwardedCreation) []string {
 func (s *ContainerServer) otherPeersListing(authToken, username, target string) []string {
 	containers, _ := s.peerPool.listContainersExcept(authToken, target)
 	var ids []string
-	for _, c := range containers {
-		if c.Name == username+"-container" {
-			ids = append(ids, c.BackendID)
+	for i := range containers {
+		if listedBoxIsOf(&containers[i], username) {
+			ids = append(ids, containers[i].BackendID)
 		}
 	}
 	return ids
@@ -215,11 +215,12 @@ func (s *ContainerServer) olderThanCreate(rec *forwardedCreation, atLoad []strin
 // forwardedCreationState asks the peer a create for username was forwarded
 // to for the box. It returns a nil box when there is no record, when that peer
 // no longer has the box, or when it gives no usable answer; unanswered then
-// names the peer in the last case and is "" in the others. GetContainer calls it when no peer lists the box, which is
-// what a failed create looks like, or when the box listed is older than the
-// create (#4615). The record is dropped once the peer no longer has the box, or
-// the box has settled and no older one is known; a failed create keeps it, so
-// every poll reads the cause. besideOlder says that an older one is listed: its
+// names the peer in the last case and is "" in the others. GetContainer calls it
+// when no peer lists the box, which is what a failed create looks like, when the
+// box listed is older than the create (#4615), or when it is the create's own
+// (#4879). The record is dropped once the peer no longer has the box, or the box
+// has settled and no older one is known; a failed create keeps it, so every poll
+// reads the cause. besideOlder says that an older one is or may be listed: its
 // creation time can be all that tells (#4825).
 func (s *ContainerServer) forwardedCreationState(ctx context.Context, username string, besideOlder bool) (c *pb.Container, unanswered string) {
 	rec := s.loadForwardedCreation(username)
