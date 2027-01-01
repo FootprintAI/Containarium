@@ -115,7 +115,9 @@ func (d *ttlsweeperDeleter) DeleteContainer(ctx context.Context, name, reason st
 	}
 
 	log.Printf("[ttl] auto-deleting container=%q reason=%q", name, reason)
-	_, err := d.cs.DeleteContainer(ctx, &pb.DeleteContainerRequest{
+	// This daemon's own box only, and not a delete that the user's next one
+	// could be a repeat of (#4803).
+	_, err := d.cs.deleteContainerAuthorized(ctx, &pb.DeleteContainerRequest{
 		Username: username,
 		// Force=true: TTL expiry is a "delete now" event, not a
 		// "ask the container nicely" event. The CI box may well be
@@ -123,6 +125,6 @@ func (d *ttlsweeperDeleter) DeleteContainer(ctx context.Context, name, reason st
 		// graceful stop request could hang and leave the box
 		// straddling the TTL deadline.
 		Force: true,
-	})
+	}, deleteLocalOnly)
 	return err
 }

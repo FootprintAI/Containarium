@@ -867,6 +867,15 @@ message DeleteContainerRequest {
 
   // Force delete even if container is running
   bool force = 2;
+
+  // Delete the box on this backend only, and leave a box of the same user on
+  // any other backend. Without it the delete acts on the box a read reports,
+  // and is refused when that cannot be told: when boxes on several backends
+  // could be meant, or when the box left is not the one an earlier delete was
+  // sent to (#4803). A backend that has no box of the user itself, only one on
+  // a peer of its own, is an error. "@self" is the daemon that gets the
+  // request. A daemon that predates the field ignores it.
+  string backend_id = 3;
 }
 
 // DeleteContainerResponse is the response from deleting a container

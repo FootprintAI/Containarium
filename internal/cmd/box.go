@@ -13,12 +13,13 @@ import (
 // scripts keep working.
 
 var (
-	boxDeleteYes   bool
-	boxDeleteForce bool
+	boxDeleteYes       bool
+	boxDeleteForce     bool
+	boxDeleteBackendID string
 
 	// boxDeleteFn is the delete itself; a var so a test can observe that a
 	// refused call never reaches it.
-	boxDeleteFn = deleteBox
+	boxDeleteFn = deleteBoxOn
 )
 
 var boxCmd = &cobra.Command{
@@ -42,7 +43,10 @@ Examples:
   containarium box delete alice --yes
 
   # Delete a running box
-  containarium box delete bob --yes --force`,
+  containarium box delete bob --yes --force
+
+  # Delete the box on one backend and no other
+  containarium box delete alice --yes --backend-id backend-b`,
 	Args: cobra.ExactArgs(1),
 	RunE: runBoxDelete,
 }
@@ -53,6 +57,7 @@ func init() {
 
 	boxDeleteCmd.Flags().BoolVar(&boxDeleteYes, "yes", false, "Confirm that the box and its disk are deleted permanently (required)")
 	boxDeleteCmd.Flags().BoolVarP(&boxDeleteForce, "force", "f", false, "Delete even if the box is running")
+	boxDeleteCmd.Flags().StringVar(&boxDeleteBackendID, "backend-id", "", backendIDUsage)
 }
 
 func runBoxDelete(cmd *cobra.Command, args []string) error {
@@ -60,5 +65,5 @@ func runBoxDelete(cmd *cobra.Command, args []string) error {
 	if !boxDeleteYes {
 		return fmt.Errorf("refusing to delete box %q without --yes (this permanently deletes the container and its disk)", username+"-container")
 	}
-	return boxDeleteFn(username, boxDeleteForce)
+	return boxDeleteFn(username, boxDeleteBackendID, boxDeleteForce)
 }
