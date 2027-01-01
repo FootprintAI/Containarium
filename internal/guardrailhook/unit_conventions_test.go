@@ -22,7 +22,7 @@ func TestFindSpans_PathIDsAndReferenceUnits(t *testing.T) {
 			{UnitId: unitid.BuildReference("src/Foo.java"), Text: "TOKEN-A"},
 		},
 	}
-	got, _, err := findSpans(context.Background(), eng, req)
+	got, _, err := findSpans(context.Background(), eng, req, noMarkers)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,9 +49,11 @@ func TestFindSpans_RejectsUnknownUnitIDs(t *testing.T) {
 				{UnitId: unitid.BuildReference("src/Foo.java"), Text: "abc"},
 				{UnitId: unitid.BuildManifest("paths"), Text: "src/A.java"},
 			}}
-			if _, _, err := findSpans(context.Background(), eng, req); !errors.Is(err, errBadFindings) {
+			if _, _, err := findSpans(context.Background(), eng, req, noMarkers); !errors.Is(err, errBadFindings) {
 				t.Fatalf("err = %v, want errBadFindings", err)
 			}
 		})
 	}
 }
+
+func noMarkers(string) bool { return false }

@@ -50,9 +50,6 @@ type hit struct {
 	kind    pb.GuardrailKind
 	typ     string
 	excerpt string
-	// left is non-empty when the span was found in text that cannot be
-	// replaced (unit.fixed) and so was left as it is.
-	left string
 }
 
 // scanned is the outcome of scanning one value.
@@ -78,6 +75,8 @@ type scanned struct {
 	// none. A finding left in place has its own note instead.
 	hitDetail     string
 	skippedBinary int64
+	// zeroed is set when the redacted value has a number replaced by 0.
+	zeroed bool
 	// engine is what the engine that answered this scan named itself, zero
 	// when none did: the scan was skipped, or failed before an answer (#3951).
 	// Every row recorded for this scan carries it, and no other scan's.
@@ -224,7 +223,7 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 		res.notScanned = "the hook's time budget ran out before this text reached the engine"
 	default:
 		sctx, cancel := context.WithTimeout(ctx, c.h.cfg.ScanTimeout)
-		byUnit, res.engine, err = findSpans(sctx, c.h.cfg.Engine, req)
+		byUnit, res.engine, err = findSpans(sctx, c.h.cfg.Engine, req, c.state.issued)
 		cancel()
 		if err != nil {
 			if mode.strict {
@@ -506,7 +505,7 @@ func (w *withholding) walk(v any, key string) any {
 // a record of that failure says which engine it was (#3951). That includes the
 // mock engine, which is refused but did answer: its row names the mock. The
 // label is zero when the scan itself failed.
-func findSpans(ctx context.Context, engine guardrail.Engine, req *pb.GuardrailScanRequest) (map[int][]span, engineLabel, error) {
+func findSpans(ctx context.Context, engine guardrail.Engine, req *pb.GuardrailScanRequest, issued func(string) bool) (map[int][]span, engineLabel, error) {
 	resp, err := engine.Scan(ctx, req)
 	if err != nil {
 		return nil, engineLabel{}, err
@@ -537,16 +536,22 @@ func findSpans(ctx context.Context, engine guardrail.Engine, req *pb.GuardrailSc
 		out[i] = append(out[i], s)
 	}
 	for i, spans := range out {
-		out[i] = mergeSpans(dropInsideMarkers(req.GetUnits()[i].GetText(), spans))
+		out[i] = mergeSpans(dropInsideMarkers(req.GetUnits()[i].GetText(), spans, issued))
 	}
 	return out, label, nil
 }
 
-// dropInsideMarkers removes findings that lie inside a marker: a detector
-// reading its own placeholder is not a finding (the dataset gate does the
-// same).
-func dropInsideMarkers(text string, spans []span) []span {
-	locs := markerRE.FindAllStringIndex(text, -1)
+// dropInsideMarkers removes findings that lie inside a marker this
+// environment issued: a detector reading its own placeholder is not a
+// finding. Anyone can write text shaped like a marker, so the shape alone
+// exempts nothing.
+func dropInsideMarkers(text string, spans []span, issued func(string) bool) []span {
+	var locs [][]int
+	for _, l := range markerRE.FindAllStringIndex(text, -1) {
+		if issued(text[l[0]:l[1]]) {
+			locs = append(locs, l)
+		}
+	}
 	if len(locs) == 0 {
 		return spans
 	}
@@ -621,11 +626,6 @@ func (c *call) mark(u *unit, spans []span, rewrite bool) []hit {
 	if len(spans) == 0 {
 		return nil
 	}
-	left := ""
-	if rewrite && u.fixed != "" {
-		rewrite = false
-		left = "found in " + u.fixed + " of a structured result, which cannot be replaced without changing the result's shape; left as it is"
-	}
 	joined := []rune(u.text())
 	tokens := make([]string, len(spans))
 	written := make([]string, len(spans))
@@ -681,7 +681,7 @@ func (c *call) mark(u *unit, spans []span, rewrite bool) []hit {
 	after := strings.Join(marked, "\n")
 	hits := make([]hit, len(spans))
 	for i, s := range spans {
-		hits[i] = hit{kind: s.kind, typ: s.typ, excerpt: excerpt(after, at[i], tokens[i]), left: left}
+		hits[i] = hit{kind: s.kind, typ: s.typ, excerpt: excerpt(after, at[i], tokens[i])}
 	}
 	return hits
 }
@@ -750,6 +750,7 @@ func (c *call) scanValue(ctx context.Context, tool string, raw []byte, mode scan
 			return nil, nil, err
 		}
 	}
+	res.zeroed = w.zeroed
 	out, err := marshalJSON(tree)
 	return out, res, err
 }
@@ -762,9 +763,6 @@ func (c *call) recordScan(tool, toolUseID string, source pb.GuardrailHookSource,
 	for _, h := range res.hits {
 		r := &pb.GuardrailHookRecord{ToolName: tool, ToolUseId: toolUseID, Source: source, Outcome: outcome, Kind: h.kind, Type: h.typ, Excerpt: h.excerpt,
 			Detail: res.hitDetail, EngineId: res.engine.id, EngineVersion: res.engine.version}
-		if h.left != "" {
-			r.Outcome, r.Detail = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_RECORDED, h.left
-		}
 		c.record(r)
 	}
 	if res.notScanned != "" && notScanned != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED {
