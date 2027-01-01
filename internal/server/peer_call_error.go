@@ -2,6 +2,9 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
+	"log"
+	"net"
 	"net/http"
 
 	"google.golang.org/grpc/codes"
@@ -17,8 +20,15 @@ import (
 // a proxy's page, is not quoted, and the code comes from the HTTP status.
 func peerCallError(peerID, action string, httpCode int, body []byte, err error) error {
 	if err != nil {
-		// The peer may have acted before the connection was lost.
-		return status.Errorf(codes.Unavailable, "no answer from backend %s, asked to %s; it may still have done so: %v", peerID, action, err)
+		// The peer may have acted before the connection was lost. The caller
+		// may be a tenant, and the error has the peer's address: log it only.
+		log.Printf("[peers] no answer from %s, asked to %q: %v", peerID, action, err)
+		why := "the connection failed"
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			why = "the request timed out"
+		}
+		return status.Errorf(codes.Unavailable, "no answer from backend %s, asked to %s: %s; it may still have done so", peerID, action, why)
 	}
 	if httpCode >= 200 && httpCode < 300 {
 		return nil
