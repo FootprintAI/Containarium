@@ -31,6 +31,9 @@ type peerBoxChoice struct {
 	order boxOrdering
 	// listing are the backends that list a box of the user, ordered.
 	listing []string
+	// own are those of listing that have the box themselves. A delete that
+	// names one of them finds it; one that only relays an entry has none.
+	own []string
 	// candidates are those box was picked from. With more than one, nothing
 	// says that box is the one meant.
 	candidates []string
@@ -54,8 +57,12 @@ func (s *ContainerServer) choosePeerBox(authToken, username string, rec *forward
 		return ch
 	}
 	for i := range boxes {
-		if id := boxes[i].BackendID; !slices.Contains(ch.listing, id) {
+		id := boxes[i].BackendID
+		if !slices.Contains(ch.listing, id) {
 			ch.listing = append(ch.listing, id)
+		}
+		if boxes[i].RelayedFrom == "" && !slices.Contains(ch.own, id) {
+			ch.own = append(ch.own, id)
 		}
 	}
 	if rec == nil {
@@ -94,7 +101,10 @@ func userBoxes(containers []incus.ContainerInfo, username string) []incus.Contai
 }
 
 // nameBackendHint tells a refused caller how to delete one of the boxes.
-const nameBackendHint = "to delete the box on one backend, name that backend (backend_id in the API and the MCP tool, --backend-id in the CLI)"
+const nameBackendHint = "to delete the box on one backend, name that backend " + backendFlags
+
+// backendFlags says how a delete names a backend.
+const backendFlags = "(backend_id in the API and the MCP tool, --backend-id in the CLI)"
 
 // peerDelete is where a delete that found no box on this daemon goes.
 type peerDelete struct {
@@ -104,19 +114,22 @@ type peerDelete struct {
 	// createOnly: no peer lists a box, and the peer is the one a create was
 	// forwarded to (#4535).
 	createOnly bool
-	// unansweredCreate is set when a forced delete removes an older box without
-	// an answer from the newer create's peer (#4794).
+	// unansweredCreate is the newer create's peer when it gave no usable answer
+	// and an older box is listed: a forced delete removes that box (#4794), any
+	// other is refused.
 	unansweredCreate string
 	// peerReach is the backend_id the peer gets: "" or ownBackendOnly.
 	peerReach string
 	unchecked []UnreachablePeer
+	// own are the peers that list a box of their own.
+	own []string
 }
 
 // choosePeerDelete says which peer a delete of req.Username goes to, or refuses
 // it with an error. This daemon has no box of the user itself.
 func (s *ContainerServer) choosePeerDelete(ctx context.Context, req *pb.DeleteContainerRequest, rec *forwardedCreation, atLoad []string) (peerDelete, error) {
 	ch := s.choosePeerBox(extractAuthToken(ctx), req.Username, rec, atLoad)
-	d := peerDelete{unchecked: ch.unchecked}
+	d := peerDelete{unchecked: ch.unchecked, own: ch.own}
 	switch {
 	case ch.box != nil:
 		d.backendID = ch.box.BackendID
@@ -155,6 +168,9 @@ func (s *ContainerServer) choosePeerDelete(ctx context.Context, req *pb.DeleteCo
 		case c != nil:
 			d.backendID, ch.candidates = rec.backendID, nil
 		case !req.Force:
+			// The hint holds only while this daemon has no box itself, which
+			// chooseNewerPeerDelete checks (#4896).
+			d.unansweredCreate = rec.backendID
 			return d, fmt.Errorf("cannot confirm delete for %q: backend %q, which its create was sent to, gave no usable answer; the box on %q was not deleted (a delete with force removes that older box only)", req.Username, rec.backendID, others[0])
 		default:
 			// Force removes the older box and nothing else: the create's
@@ -193,6 +209,12 @@ type newerPeerDelete struct {
 func (s *ContainerServer) chooseNewerPeerDelete(ctx context.Context, req *pb.DeleteContainerRequest, rec *forwardedCreation, atLoad []string, newerPeer string) (newerPeerDelete, error) {
 	d, err := s.choosePeerDelete(ctx, req, rec, atLoad)
 	if err != nil {
+		if d.unansweredCreate != "" {
+			// It says what force does, which is refused below beside a box here.
+			if here, mayBeHere := s.boxHere(ctx, req.Username); mayBeHere {
+				err = s.unansweredBesideBoxHere(req.Username, d.unansweredCreate, here, d.own)
+			}
+		}
 		return newerPeerDelete{}, err
 	}
 	n := newerPeerDelete{unchecked: d.unchecked, withoutBoxHere: d}
@@ -214,11 +236,43 @@ func (s *ContainerServer) chooseNewerPeerDelete(ctx context.Context, req *pb.Del
 		n.withoutBoxHere, n.withoutBoxErr = peerDelete{backendID: n.backendID, peerReach: ownBackendOnly, unchecked: d.unchecked}, n.err
 	}
 	if n.err != nil {
-		if info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: req.Username}); info != nil || (err != nil && !incus.IsNotFound(err)) {
+		if here, mayBeHere := s.boxHere(ctx, req.Username); mayBeHere {
+			if c == nil {
+				return newerPeerDelete{}, s.unansweredBesideBoxHere(req.Username, newerPeer, here, d.own)
+			}
 			return newerPeerDelete{}, n.err
 		}
 	}
 	return n, nil
+}
+
+// boxHere reports whether this daemon has a box of username. mayBeHere is also
+// true when it cannot tell.
+func (s *ContainerServer) boxHere(ctx context.Context, username string) (here, mayBeHere bool) {
+	info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: username})
+	return info != nil, info != nil || (err != nil && !incus.IsNotFound(err))
+}
+
+// unansweredBesideBoxHere refuses a delete, forced or not, when newerPeer cannot
+// say what it has of the newer create and this daemon has, or may have, a box of
+// the older one. It offers the backends known to have a box, and so not
+// newerPeer: a delete that names that one can fail too (#4896).
+func (s *ContainerServer) unansweredBesideBoxHere(username, newerPeer string, here bool, own []string) error {
+	var backends []string
+	if here {
+		backends = append(backends, s.localBackendID())
+	}
+	for _, id := range own {
+		if id != newerPeer {
+			backends = append(backends, id)
+		}
+	}
+	hint := ""
+	if len(backends) > 0 {
+		hint = fmt.Sprintf(", or delete one box by naming its backend %s: %s", backendFlags, quotedList(backends))
+	}
+	return status.Errorf(codes.Unavailable, "cannot confirm delete for %q: backend %q, which a newer create was sent to, gave no usable answer; nothing was deleted, and force does not change that: try again once it answers%s",
+		username, newerPeer, hint)
 }
 
 // moreThanOneBox refuses a delete that several backends' boxes could be meant by.
