@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -138,6 +139,51 @@ func TestForwardedStartStop_Success(t *testing.T) {
 			}
 			if want := op.name == "start"; *stamped != want {
 				t.Errorf("recorded as just started: %v, want %v", *stamped, want)
+			}
+		})
+	}
+}
+
+// A caller is told why there was no answer, but not where the peer is: Go's
+// own error text has the peer's URL or its IP address and port.
+func TestPeerCallError_NoAnswerHidesThePeersAddress(t *testing.T) {
+	refused := httptest.NewServer(http.NotFoundHandler())
+	refused.Close()
+	dropped := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	t.Cleanup(dropped.Close)
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(slow.Close)
+	t.Cleanup(func() { close(release) })
+
+	for _, tc := range []struct {
+		name  string
+		srv   *httptest.Server
+		limit time.Duration
+		want  string
+	}{
+		{"refused", refused, 10 * time.Second, "the connection failed"},
+		{"dropped", dropped, 10 * time.Second, "the connection failed"},
+		{"too slow", slow, 50 * time.Millisecond, "timed out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), tc.limit)
+			defer cancel()
+			body, code, fwdErr := peerClientFor(tc.srv).ForwardRequestCtx(ctx, http.MethodPost, "/v1/containers/alice/start", "", nil)
+			addr := tc.srv.Listener.Addr().String()
+			if fwdErr == nil || !strings.Contains(fwdErr.Error(), addr) {
+				t.Fatalf("forwarding gave %v, want an error with the address, or this test shows nothing", fwdErr)
+			}
+			err := peerCallError("peer-1", "start alice", code, body, fwdErr)
+			if status.Code(err) != codes.Unavailable {
+				t.Errorf("code %v, want Unavailable", status.Code(err))
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "peer-1") || !strings.Contains(msg, tc.want) {
+				t.Errorf("message %q does not name peer-1 and say %q", msg, tc.want)
+			}
+			if host, _, _ := strings.Cut(addr, ":"); strings.Contains(msg, host) || strings.Contains(msg, "http://") {
+				t.Errorf("message %q has the peer's address", msg)
 			}
 		})
 	}
