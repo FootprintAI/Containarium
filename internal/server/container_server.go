@@ -2091,18 +2091,29 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 
 	if bb, isK8s := s.k8sBoxes(); isK8s {
 		// The backend's delete does not say that there was no box, which a
-		// caller that names a backend is told (#4803).
+		// caller that names a backend is told (#4803), unless an earlier
+		// delete is still to be finished (#4878).
+		finished := false
 		if req.BackendId != "" && failedCreate == nil && !createInFlight && !s.boxCRMayRemain(ctx, req.Username) {
 			if st, gerr := bb.Get(ctx, box.BoxRef{Tenant: req.Username}); gerr == nil && st == nil {
-				return nil, status.Errorf(codes.NotFound, "this backend has no box of user %q; nothing was deleted", req.Username)
+				if f, ok := bb.(box.DeleteFinisher); ok {
+					if finished, err = f.FinishDelete(ctx, box.BoxRef{Tenant: req.Username}); err != nil {
+						return nil, fmt.Errorf("failed to delete container: %w", err)
+					}
+				}
+				if !finished {
+					return nil, status.Errorf(codes.NotFound, "this backend has no box of user %q; nothing was deleted", req.Username)
+				}
 			}
 		}
 		// K8s runtime: deleting the Sandbox cascades to its pod + Service via
 		// owner refs; the backend keeps the namespace + data PVC (its
 		// delete-retains-data contract) and removes the gateway Pipe + Secrets.
-		if err := bb.Delete(ctx, box.BoxRef{Tenant: req.Username}, req.Force); err != nil {
-			s.uncancelPendingCreation(req.Username, cancelledCreate)
-			return nil, fmt.Errorf("failed to delete container: %w", err)
+		if !finished {
+			if err := bb.Delete(ctx, box.BoxRef{Tenant: req.Username}, req.Force); err != nil {
+				s.uncancelPendingCreation(req.Username, cancelledCreate)
+				return nil, fmt.Errorf("failed to delete container: %w", err)
+			}
 		}
 		s.cascadeContainerCleanup(ctx, containerName, req.Username)
 		s.removeCollaboratorGrants(req.Username)
