@@ -1196,10 +1196,11 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 }
 
 // peerFetchMDKey marks a request that a daemon sends to its peer about the
-// peer's own data: a list, metrics, system info or ClamAV read, or a start, stop
-// or resize of a box the peer has. The peer handles it alone: peers that list
-// each other would otherwise ask each other without end (#4869). Any caller can
-// send it, so it may only narrow what a request reaches and never grants access.
+// peer's own data: a list, metrics, system info or ClamAV read, or a start, stop,
+// resize, ClamAV install or ClamAV scan of a box the peer has. The peer handles
+// it alone: peers that list each other would otherwise ask each other without
+// end (#4869). Any caller can send it, so it may only narrow what a request
+// reaches and never grants access.
 const peerFetchMDKey = "x-containarium-peer-fetch"
 
 // peerFetchHeader is the HTTP header the peer's gateway turns into
@@ -1496,7 +1497,7 @@ func (pc *PeerClient) longRunning() *PeerClient {
 	lc.Timeout = 0
 	// Not a copy of *pc: the struct holds a mutex (cachedMu), and a copy
 	// would read the Cached* fields a refresh goroutine may be writing.
-	// ForwardRequestCtx needs only these three.
+	// forwardRequestCtx needs only these three.
 	return &PeerClient{ID: pc.ID, Addr: pc.address(), scheme: pc.scheme, client: &lc}
 }
 
@@ -1508,12 +1509,15 @@ func (pc *PeerClient) longRunning() *PeerClient {
 // the HTTP client's overall 30 s timeout is lifted for this call (the context,
 // not the client, bounds it), and the body is marshalled rather than formatted
 // by hand so a name cannot break or inject into the JSON.
+//
+// It carries the peer-fetch marker: the peer does not send it on (#4869).
 func (pc *PeerClient) ForwardInstallClamav(ctx context.Context, authToken, containerName string) (*pb.InstallClamavResponse, error) {
 	payload, err := json.Marshal(map[string]string{"container_name": containerName})
 	if err != nil {
 		return nil, err
 	}
-	body, status, err := pc.longRunning().ForwardRequestCtx(ctx, "POST", "/v1/security/clamav-install", authToken, payload)
+	header := http.Header{peerFetchHeader: {"1"}}
+	body, status, err := pc.longRunning().forwardRequestCtx(ctx, "POST", "/v1/security/clamav-install", authToken, payload, header)
 	if err != nil {
 		return nil, fmt.Errorf("forward install to %s: %w", pc.ID, err)
 	}
@@ -1679,13 +1683,14 @@ func (pc *PeerClient) ForwardScanStatus(authToken string) ([]byte, error) {
 	return body, nil
 }
 
-// ForwardTriggerScan triggers a ClamAV scan on a peer.
+// ForwardTriggerScan triggers a ClamAV scan on a peer, which does not send it
+// on (#4869).
 func (pc *PeerClient) ForwardTriggerScan(authToken string, containerName string) ([]byte, error) {
 	payload := []byte(`{}`)
 	if containerName != "" {
 		payload = []byte(fmt.Sprintf(`{"container_name":"%s"}`, containerName))
 	}
-	body, status, err := pc.ForwardRequest("POST", "/v1/security/clamav-scan", authToken, payload)
+	body, status, err := pc.forwardPeerFetch("POST", "/v1/security/clamav-scan", authToken, payload)
 	if err != nil {
 		return nil, fmt.Errorf("forward trigger scan to %s: %w", pc.ID, err)
 	}

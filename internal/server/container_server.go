@@ -2665,8 +2665,11 @@ func (s *ContainerServer) StartContainer(ctx context.Context, req *pb.StartConta
 						"ready_timeout_seconds": req.ReadyTimeoutSeconds,
 						"respect_hold":          req.RespectHold,
 					})
-					_, _, fwdErr := peer.forwardPeerFetch("POST", fmt.Sprintf("/v1/containers/%s/start", req.Username), authToken, body)
+					respBody, statusCode, fwdErr := peer.forwardPeerFetch("POST", fmt.Sprintf("/v1/containers/%s/start", req.Username), authToken, body)
 					if fwdErr == nil {
+						if statusCode >= 400 {
+							return nil, status.Errorf(codes.Internal, "peer %s returned status %d for start: %q", peer.ID, statusCode, string(respBody))
+						}
 						// #1411: a peer-forwarded start reached the local
 						// stamp below only when Start succeeded on THIS
 						// daemon — never on this branch, so a container
@@ -2902,8 +2905,11 @@ func (s *ContainerServer) stopContainer(ctx context.Context, req *pb.StopContain
 			}
 			if peer != nil {
 				body, _ := json.Marshal(map[string]bool{"force": req.Force, "hold": req.Hold})
-				_, _, fwdErr := peer.forwardPeerFetch("POST", fmt.Sprintf("/v1/containers/%s/stop", req.Username), authToken, body)
+				respBody, statusCode, fwdErr := peer.forwardPeerFetch("POST", fmt.Sprintf("/v1/containers/%s/stop", req.Username), authToken, body)
 				if fwdErr == nil {
+					if statusCode >= 400 {
+						return nil, status.Errorf(codes.Internal, "peer %s returned status %d for stop: %q", peer.ID, statusCode, string(respBody))
+					}
 					return &pb.StopContainerResponse{
 						Message: fmt.Sprintf("Container for user %s stopped on backend %s", req.Username, peer.ID),
 					}, nil

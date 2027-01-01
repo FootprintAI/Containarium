@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/security"
 	"github.com/footprintai/containarium/pkg/core/container"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	"github.com/footprintai/containarium/pkg/core/incus/incustest"
@@ -59,6 +61,27 @@ func newReciprocalDaemon(t *testing.T, tenant string) *reciprocalDaemon {
 	return d
 }
 
+// installClamav runs the install handler. There is no incus client, so an install
+// that is handled here fails with "container runtime is not available".
+func (d *reciprocalDaemon) installClamav(ctx context.Context) (*pb.InstallClamavResponse, error) {
+	s := &SecurityServer{peerPool: d.s.peerPool}
+	return s.InstallClamav(ctx, &pb.InstallClamavRequest{ContainerName: "alice-container"})
+}
+
+// triggerScan runs the scan handler. The scanner check runs before the peer
+// lookup, so the scanner is a zero value with no store, as in the existing peer
+// scan test. A scan handled here touches that store and panics; the panic is
+// returned as a "local scan" error.
+func (d *reciprocalDaemon) triggerScan(ctx context.Context) (resp *pb.TriggerClamavScanResponse, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			resp, err = nil, fmt.Errorf("local scan: %v", r)
+		}
+	}()
+	s := &SecurityServer{peerPool: d.s.peerPool, scanner: &security.Scanner{}}
+	return s.TriggerClamavScan(ctx, &pb.TriggerClamavScanRequest{ContainerName: "alice-container"})
+}
+
 func (d *reciprocalDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/health" {
 		_, _ = w.Write([]byte(`{"status":"healthy"}`))
@@ -79,7 +102,11 @@ func (d *reciprocalDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// As the gateway does: identity from the token, then Grpc-Metadata-*
 	// headers under their lowercased name.
-	md, _ := metadata.FromIncomingContext(auth.ContextWithTestSubject(r.Context(), "admin", auth.RoleAdmin))
+	caller := auth.ContextWithTestSubject(r.Context(), "admin", auth.RoleAdmin)
+	if strings.HasPrefix(r.URL.Path, "/v1/security/") {
+		caller = tenantCtx("alice") // only the box's owner may install or scan
+	}
+	md, _ := metadata.FromIncomingContext(caller)
 	for h, v := range r.Header {
 		if key, ok := strings.CutPrefix(strings.ToLower(h), "grpc-metadata-"); ok {
 			md.Append(key, v...)
@@ -103,6 +130,10 @@ func (d *reciprocalDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		resp, err = d.s.StopContainer(ctx, &pb.StopContainerRequest{Username: "alice"})
 	case r.URL.Path == "/v1/containers/alice/resize":
 		resp, err = d.s.ResizeContainer(ctx, &pb.ResizeContainerRequest{Username: "alice", Cpu: "2"})
+	case r.URL.Path == "/v1/security/clamav-install":
+		resp, err = d.installClamav(ctx)
+	case r.URL.Path == "/v1/security/clamav-scan":
+		resp, err = d.triggerScan(ctx)
 	default:
 		http.NotFound(w, r)
 		return
@@ -394,9 +425,12 @@ func TestReciprocalPeers_LifecycleIsForwardedOnce(t *testing.T) {
 				d.mock.SetCPULimitFunc = func(string, string) error { return errors.New("local failure") }
 			}
 
-			// The outcome is not checked: start and stop do not read the
-			// peer's HTTP status.
-			withinDeadline(t, func() { _ = tc.call(a.s, admin) })
+			// The peer answers with HTTP 500, which is not a success.
+			withinDeadline(t, func() {
+				if err := tc.call(a.s, admin); err == nil || !strings.Contains(err.Error(), "returned status 500") {
+					t.Errorf("%s: %v, want the peer's status", tc.verb, err)
+				}
+			})
 			wantStrings(t, "requests to the peer", b.takeRequests(),
 				"/v1/containers marked", "/v1/containers/alice/"+tc.verb+" marked")
 			wantStrings(t, "requests back", a.takeRequests())
@@ -404,6 +438,48 @@ func TestReciprocalPeers_LifecycleIsForwardedOnce(t *testing.T) {
 			withinDeadline(t, func() {
 				if err := tc.call(a.s, markedAsPeerFetch(admin)); err == nil || !strings.Contains(err.Error(), "local failure") {
 					t.Errorf("marked %s: %v, want the local error", tc.verb, err)
+				}
+			})
+			wantStrings(t, "requests to the peer for a marked request", b.takeRequests())
+		})
+	}
+}
+
+// #4869: a ClamAV install or scan is sent to the peer that lists the box, once.
+// The peer handles it itself and does not send it back.
+func TestReciprocalPeers_ClamavActionsAreForwardedOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, localErr string
+		call                 func(*reciprocalDaemon, context.Context) error
+	}{
+		{"install", "/v1/security/clamav-install", "container runtime is not available",
+			func(d *reciprocalDaemon, ctx context.Context) error {
+				_, err := d.installClamav(ctx)
+				return err
+			}},
+		{"scan", "/v1/security/clamav-scan", "local scan",
+			func(d *reciprocalDaemon, ctx context.Context) error {
+				_, err := d.triggerScan(ctx)
+				return err
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Both daemons list alice's box.
+			a, b := newReciprocalDaemon(t, "alice"), newReciprocalDaemon(t, "alice")
+			joinReciprocalPeers(t, a, b)
+
+			// The peer's local part fails, and it answers with HTTP 500.
+			withinDeadline(t, func() {
+				if err := tc.call(a, tenantCtx("alice")); err == nil || !strings.Contains(err.Error(), "returned status 500") {
+					t.Errorf("%s: %v, want the peer's status", tc.name, err)
+				}
+			})
+			wantStrings(t, "requests to the peer", b.takeRequests(), "/v1/containers marked", tc.path+" marked")
+			wantStrings(t, "requests back", a.takeRequests())
+
+			withinDeadline(t, func() {
+				if err := tc.call(a, markedAsPeerFetch(tenantCtx("alice"))); err == nil || !strings.Contains(err.Error(), tc.localErr) {
+					t.Errorf("marked %s: %v, want the local error %q", tc.name, err, tc.localErr)
 				}
 			})
 			wantStrings(t, "requests to the peer for a marked request", b.takeRequests())

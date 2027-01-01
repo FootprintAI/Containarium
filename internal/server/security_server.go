@@ -315,8 +315,8 @@ func (s *SecurityServer) TriggerClamavScan(ctx context.Context, req *pb.TriggerC
 
 	authToken := extractAuthToken(ctx)
 
-	// Check if this container is on a peer
-	if s.peerPool != nil {
+	// Check if this container is on a peer, unless a peer is asking (#4869)
+	if s.peerPool != nil && !isPeerFetch(ctx) {
 		username := strings.TrimSuffix(req.ContainerName, "-container")
 		peer, unreachablePeers := s.peerPool.FindContainerPeer(username, authToken)
 		if peer != nil {
@@ -381,7 +381,8 @@ func (s *SecurityServer) InstallClamav(ctx context.Context, req *pb.InstallClama
 	// A box on a peer backend is installed by the daemon that owns it, exactly
 	// like TriggerClamavScan (#2683). An owning peer that cannot be reached must
 	// not fall through to the local lookup, which would report the box missing.
-	if s.peerPool != nil {
+	// A request from a peer is for this daemon and is not sent on (#4869).
+	if s.peerPool != nil && !isPeerFetch(ctx) {
 		username := strings.TrimSuffix(req.GetContainerName(), "-container")
 		peer, unreachable := s.peerPool.FindContainerPeer(username, extractAuthToken(ctx))
 		if peer != nil {

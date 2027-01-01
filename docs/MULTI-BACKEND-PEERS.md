@@ -95,6 +95,8 @@ The daemon probes each static peer itself, with `GET /health` on the peer's addr
 - **Down** (no answer within 5 seconds, an error, an answer that is not a daemon's health status, or still starting): the peer is skipped and reported as unreachable with the reason `static peer is not passing this daemon's health checks`. Its boxes are missing from the list, which names the peer as unreachable. An operation that searches the peers for its box, such as start, stop, resize or delete, and does not find it says a backend is unreachable, not that the box does not exist. Get Container does not say so: it can answer not found for a box on a peer that is down.
 - **Back**: the next probe that succeeds puts it back in use. No restart is needed.
 
+Without sentinel certificates, calls to a static peer, including the caller's token, use plain HTTP, and the operator chooses that address.
+
 A static peer has no pool tag, so a create that names only a `pool` is never placed on it. Name the peer with `backend_id` instead.
 
 ## Backend Health
