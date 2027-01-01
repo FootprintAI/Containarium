@@ -132,6 +132,7 @@ func TestProvidersFromEnv_Restricted(t *testing.T) {
 			{http.MethodPost, "/models", false},
 			{http.MethodPost, "/completions", false},
 			{http.MethodPost, "/embeddings", false},
+			{http.MethodPost, "/responses", false},
 			{http.MethodGet, "/props", false},
 			{http.MethodPost, "/props", false},
 			{http.MethodGet, "/slots", false},

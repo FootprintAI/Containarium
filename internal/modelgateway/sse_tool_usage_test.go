@@ -85,6 +85,42 @@ func TestSSE_ToolTurnKeepsTrailingUsage(t *testing.T) {
 	}
 }
 
+// Text that follows the tool call is held back by the output filter; it must
+// come before the finish chunk and [DONE], not after them.
+func TestSSE_ToolTurnHeldBackContentComesBeforeTheEnd(t *testing.T) {
+	for _, filter := range []bool{false, true} {
+		pr, metered := startFilter(io.NopCloser(strings.NewReader(toolDelta+chunk("AFTER-CALL", "")+toolFinish+usageTrailer+doneEvent)), filter)
+		b, err := io.ReadAll(pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		collect(metered)
+		out := string(b)
+		text, finish := strings.Index(out, "AFTER-CALL"), strings.Index(out, `"finish_reason":"tool_calls"`)
+		if text < 0 || finish < text || strings.Count(out, "AFTER-CALL") != 1 || !strings.HasSuffix(strings.TrimSpace(out), "[DONE]") {
+			t.Errorf("filter=%v: want the text once, then the finish, then [DONE]:\n%s", filter, out)
+		}
+	}
+}
+
+// A usage event that also carries choices is reduced to its usage.
+func TestSSE_ToolTurnUsageEventWithChoices(t *testing.T) {
+	ev := `data: {"id":"c1","choices":[{"index":0,"delta":{"content":"LATE"}}],"usage":{"prompt_tokens":12,"completion_tokens":7}}` + "\n\n"
+	for _, filter := range []bool{false, true} {
+		pr, metered := startFilter(io.NopCloser(strings.NewReader(toolDelta+toolFinish+ev+doneEvent)), filter)
+		b, err := io.ReadAll(pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := string(b); strings.Contains(out, "LATE") || strings.Count(out, `"prompt_tokens":12`) != 1 {
+			t.Errorf("filter=%v: want the usage and not the text:\n%s", filter, out)
+		}
+		if got := collect(metered); len(got) != 1 {
+			t.Errorf("filter=%v: metered %+v, want once", filter, got)
+		}
+	}
+}
+
 // An upstream that sends the finish chunk and then goes quiet, with the stream
 // left open, must not hold the turn's end back for long.
 func TestSSE_ToolTurnUpstreamStaysOpen(t *testing.T) {

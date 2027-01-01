@@ -228,8 +228,8 @@ const (
 //
 // environ takes os.Environ()'s "K=V" shape so the scan is testable without
 // touching the process environment. With config.EnvGatewayRestrictRegistered set
-// to "1" in it, every provider returned forwards only the shared
-// OpenAI-compatible calls, with or without /v1 (allow.go). A malformed entry is an error rather than a
+// to "1" in it, every provider returned forwards only the calls in
+// registeredAllowList (allow.go). A malformed entry is an error rather than a
 // silently missing provider: a boxed agent pointed at a provider that didn't
 // register would fail with a confusing 404 from the gateway instead.
 func ProvidersFromEnv(environ []string) (map[string]*Provider, error) {

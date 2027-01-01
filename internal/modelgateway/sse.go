@@ -366,8 +366,8 @@ const maxSSELine = 32 * 1024 * 1024
 
 // toolTurnUsageWait bounds how long the end of a tool turn waits for the usage
 // event an OpenAI-compatible upstream sends after the finish chunk. An upstream
-// that sends one sends it at once; one that leaves the stream open instead
-// (Gemini) costs the client this much and no more.
+// that sends one sends it at once; one that sends neither usage nor [DONE] and
+// leaves the stream open costs the client this much and no more.
 const toolTurnUsageWait = time.Second
 
 // trailingUsage reads what the upstream sends after a tool turn's finish chunk
@@ -457,14 +457,17 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 		return outChunk{ID: envID, Object: obj, Created: envCreated, Model: envModel}
 	}
 
+	contentEvent := func(s string) string {
+		c := newChunk()
+		c.Choices = []outChoice{{Delta: outDelta{Content: s}}}
+		b, _ := json.Marshal(c)
+		return "data: " + string(b) + "\n\n"
+	}
 	writeContent := func(s string) error {
 		if s == "" {
 			return nil
 		}
-		c := newChunk()
-		c.Choices = []outChoice{{Delta: outDelta{Content: s}}}
-		b, _ := json.Marshal(c)
-		_, err := dst.Write([]byte("data: " + string(b) + "\n\n"))
+		_, err := dst.Write([]byte(contentEvent(s)))
 		return err
 	}
 
@@ -472,9 +475,13 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 	// that follows it and [DONE], in ONE write: the agent client stops draining
 	// right after the tool call, so a separate write could block forever. final
 	// is a complete event without its trailing newlines; ch is the chunk it came
-	// from, which may already carry the usage.
+	// from, which may already carry the usage. Text still held back goes first.
 	endToolTurn := func(final string, ch sseChunk) error {
 		out := final + "\n\n"
+		if !redacted && pending.Len() > 0 {
+			out = contentEvent(pending.String()) + out
+			pending.Reset()
+		}
 		if ch.usage() == nil {
 			if payload, uc := trailingUsage(sc, src); uc.usage() != nil {
 				lastUsage, haveUsage = parse(map[string]any{"usage": uc.usage()}), true
