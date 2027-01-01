@@ -533,6 +533,44 @@ func TestDeleteContainer_TheDeletedEventComesBeforeTheCleanup(t *testing.T) {
 	}
 }
 
+// Whoever acts on the deleted event finds the cleanup recorded, so that what is
+// saved for a new box then is not taken for the old one's.
+func TestDeleteContainer_TheCleanupIsRecordedBeforeTheDeletedEvent(t *testing.T) {
+	for _, runtimeName := range []string{"incus", "k8s"} {
+		t.Run(runtimeName, func(t *testing.T) {
+			h := newHeldCreate(t, nil)
+			if runtimeName == "k8s" {
+				h = newHeldK8sBoxes(t, nil).heldCreate
+			}
+			giveInstance(h)
+			bus := events.NewBus()
+			h.s.emitter = events.NewEmitter(bus)
+			sub := bus.Subscribe(nil)
+			defer bus.Unsubscribe(sub.ID)
+			h.s.accountRemovals.mu.Lock() // holds the recording
+			done := make(chan error, 1)
+			go func() { done <- deleteAlice(h.s) }()
+			if !eventually(func() bool { return !h.hasInstance() }) {
+				t.Error("the box is not deleted")
+			}
+			select {
+			case <-sub.Events:
+				t.Error("the event comes before the cleanup is recorded")
+			case <-time.After(100 * time.Millisecond):
+			}
+			h.s.accountRemovals.mu.Unlock()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+			select {
+			case <-sub.Events:
+			case <-time.After(10 * time.Second):
+				t.Error("no deleted event")
+			}
+		})
+	}
+}
+
 // With nothing else to go on, a create that has finished goes on beside a later
 // delete that is still looking, and that delete's refusal leaves its box.
 func TestDeleteContainer_ALaterDeleteStillRunningDoesNotHoldTheCreate(t *testing.T) {

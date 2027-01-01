@@ -2202,11 +2202,12 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 				return nil, nil, fmt.Errorf("failed to delete container: %w", err)
 			}
 		}
+		gone = s.boxGone(containerName, req.Username) // before a subscriber acts on the event
 		s.emitter.EmitContainerDeleted(containerName)
 		return &pb.DeleteContainerResponse{
 			Message:       fmt.Sprintf("Container for user %s deleted successfully", req.Username),
 			ContainerName: containerName,
-		}, s.boxGone(containerName, req.Username), nil
+		}, gone, nil
 	}
 
 	// Recorded before the box is deleted, so that a repeat sent meanwhile does
