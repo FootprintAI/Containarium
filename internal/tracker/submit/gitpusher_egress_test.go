@@ -39,7 +39,7 @@ func TestGitPusherEgress(t *testing.T) {
 				t.Fatalf("remoteCalls=%d err=%v", len(envs), err)
 			}
 			env := strings.Join(envs[0], "\n")
-			for _, want := range []string{"GIT_CONFIG_COUNT=4", "GIT_CONFIG_KEY_3=http.followRedirects", "GIT_CONFIG_VALUE_3=false"} {
+			for _, want := range []string{"GIT_CONFIG_COUNT=5", "GIT_CONFIG_KEY_4=http.followRedirects", "GIT_CONFIG_VALUE_4=false"} {
 				if !strings.Contains(env, want) {
 					t.Errorf("env lacks %s", want)
 				}

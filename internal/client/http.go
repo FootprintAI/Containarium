@@ -213,9 +213,11 @@ func drainClose(resp *http.Response) {
 type StatusError struct {
 	Status  int
 	Message string
+	Err     error
 }
 
 func (e *StatusError) Error() string { return e.Message }
+func (e *StatusError) Unwrap() error { return e.Err }
 
 // parseResponse reads and parses the response body
 func parseResponse[T any](resp *http.Response) (*T, error) {
@@ -223,6 +225,13 @@ func parseResponse[T any](resp *http.Response) (*T, error) {
 
 	bodyBytes, err := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
 	if err != nil {
+		if resp.StatusCode >= 400 {
+			return nil, &StatusError{
+				Status:  resp.StatusCode,
+				Message: fmt.Sprintf("request failed with status %d (failed to read response body: %v)", resp.StatusCode, err),
+				Err:     err,
+			}
+		}
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
 

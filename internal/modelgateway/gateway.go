@@ -75,6 +75,13 @@ type Config struct {
 	// which is the pre-existing behavior.
 	OwnerRevocations OwnerRevocationChecker
 
+	// RevocationFailClosed refuses a call (503) when either revocation check
+	// cannot be made: the lookup fails, or there is no store to ask. Off by
+	// default, where such a call is allowed with a warning: on a daemon that
+	// serves many tenants a store outage should not stop all model traffic. An
+	// operator who would rather stop turns it on.
+	RevocationFailClosed bool
+
 	// Policy configures per-tenant quota enforcement and the graduated response
 	// ladder (see policy.go). Nil leaves the gateway metering-only: every tenant
 	// stays in StateObserve and nothing is ever denied, which is the behavior
@@ -340,7 +347,12 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 
 	// Kill-switch. Deliberately ahead of the key lookup and the Director, so a
 	// revoked token never causes the real provider key to be touched.
-	if g.isRevoked(r.Context(), claims.ID) {
+	revoked, unknown := g.isRevoked(r.Context(), claims.ID)
+	if unknown {
+		g.refuseUnknownRevocation(w, claims, provName)
+		return
+	}
+	if revoked {
 		g.cfg.Logger.Printf("model-gateway: REVOKED tenant=%q skill=%q provider=%s jti=%s",
 			claims.Tenant, claims.SkillID, provName, claims.ID)
 		http.Error(w, "gateway token revoked", http.StatusUnauthorized)
@@ -351,7 +363,12 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 	// recorded cutoff is dead (the "customer removed their key" case). Sits
 	// beside the per-jti check and ahead of the key lookup for the same reason
 	// — a revoked token must never cause a real provider key to be touched.
-	if g.isOwnerRevoked(r.Context(), claims) {
+	ownerRevoked, unknown := g.isOwnerRevoked(r.Context(), claims)
+	if unknown {
+		g.refuseUnknownRevocation(w, claims, provName)
+		return
+	}
+	if ownerRevoked {
 		g.cfg.Logger.Printf("model-gateway: REVOKED-OWNER tenant=%q key_owner=%q provider=%s jti=%s",
 			claims.Tenant, claims.KeyOwner, provName, claims.ID)
 		http.Error(w, OwnerRevokedMessage, http.StatusUnauthorized)
@@ -675,7 +692,10 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			proxyErr = err
 			mu.Unlock()
-			http.Error(w, "upstream error: "+err.Error(), http.StatusBadGateway)
+			// err can name the upstream's address, which a box has no need to
+			// know, so the text goes to the operator's log only.
+			g.cfg.Logger.Printf("model-gateway: upstream call failed tenant=%q provider=%s: %v", claims.Tenant, provName, err)
+			http.Error(w, "upstream error: "+UpstreamFailureText(err), http.StatusBadGateway)
 		},
 	}
 
@@ -738,6 +758,15 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 	}()
 	proxy.ServeHTTP(sw, r)
 	aborted = false
+}
+
+// refuseUnknownRevocation answers a call refused because RevocationFailClosed is
+// on and the revocation check could not be made.
+func (g *Gateway) refuseUnknownRevocation(w http.ResponseWriter, claims *GatewayClaims, provider string) {
+	g.cfg.Logger.Printf("model-gateway: REFUSED tenant=%q skill=%q provider=%s jti=%s: cannot check revocation and fail-closed is on",
+		claims.Tenant, claims.SkillID, provider, claims.ID)
+	w.Header().Set("Retry-After", "5")
+	http.Error(w, revocationUnknownMessage, http.StatusServiceUnavailable)
 }
 
 // statusWriter wraps http.ResponseWriter to capture the response status code for

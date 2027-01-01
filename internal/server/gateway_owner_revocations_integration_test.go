@@ -51,7 +51,7 @@ func TestDeleteTenantProviderKey_PostgresBacked_RevokesAndSurvivesRestart(t *tes
 			Providers:        map[string]*modelgateway.Provider{"kafeido": modelgateway.NewOpenAICompatibleProvider("kafeido", up.URL)},
 			ProviderKeys:     map[string]string{"kafeido": "sk-daemon-global"},
 			KeyResolver:      keys,
-			OwnerRevocations: gatewayOwnerRevocations(pg),
+			OwnerRevocations: gatewayOwnerRevocations(pg, false),
 		})
 	}
 	call := func(gw *modelgateway.Gateway, tok string) int {
