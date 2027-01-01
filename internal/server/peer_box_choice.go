@@ -261,11 +261,11 @@ func cannotConfirmDelete(username string, unchecked []UnreachablePeer, endsHere 
 	for i, u := range unchecked {
 		ids[i] = u.BackendID
 	}
-	hint := ""
-	if endsHere != "" {
-		hint = fmt.Sprintf(": try again once all answer, or name this daemon, %q, to end only the older create that still runs on it (backend_id in the API and the MCP tool, --backend-id in the CLI)", endsHere)
+	if endsHere == "" {
+		return fmt.Errorf("cannot confirm delete for %q: %d backend(s) unreachable: %q (%q)", username, len(ids), ids, unchecked[0].Reason)
 	}
-	return fmt.Errorf("cannot confirm delete for %q: %d backend(s) unreachable: %s (%q)%s", username, len(unchecked), quotedList(ids), unchecked[0].Reason, hint)
+	return fmt.Errorf("cannot confirm delete for %q: %d backend(s) unreachable: %q (%q): try again once all answer, or name this daemon, %q, to end only the older create that still runs on it (backend_id in the API and the MCP tool, --backend-id in the CLI)",
+		username, len(ids), ids, unchecked[0].Reason, endsHere)
 }
 
 // moreThanOneBox refuses a delete that several backends' boxes could be meant by.

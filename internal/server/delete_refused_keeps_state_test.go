@@ -123,9 +123,18 @@ func TestDeleteContainer_ASuccessfulDeleteClearsTheGoneCreatesRecord(t *testing.
 // The older create finishes while the delete that is then refused runs. It is
 // not ended, its box stays, and the next delete removes that one, not "a"'s.
 func TestDeleteContainer_ARefusedDeleteDoesNotEndACreateThatFinishesMeanwhile(t *testing.T) {
-	// finish lets the create make its box, with time to be ended.
-	finish := func(end func()) {
+	// finish lets the create make its box, then gives it time to act on its
+	// cancellation. It cannot wait for the create's end: that waits for the
+	// delete. The box may be gone again if the create does not.
+	finish := func(h *heldCreate, end func()) {
 		go end()
+		eventually(func() bool {
+			h.s.pendingMu.RLock()
+			p := h.s.pendingCreations["alice"]
+			acted := p == nil || p.removing
+			h.s.pendingMu.RUnlock()
+			return acted || h.hasInstance()
+		})
 		time.Sleep(100 * time.Millisecond)
 	}
 	check := func(t *testing.T, h *heldCreate, end func()) {
@@ -154,7 +163,7 @@ func TestDeleteContainer_ARefusedDeleteDoesNotEndACreateThatFinishesMeanwhile(t 
 				h.s.forwardedMu.Lock()
 				go func() {
 					defer h.s.forwardedMu.Unlock()
-					finish(end)
+					finish(h, end)
 				}()
 			})
 		}
@@ -172,9 +181,37 @@ func TestDeleteContainer_ARefusedDeleteDoesNotEndACreateThatFinishesMeanwhile(t 
 	t.Run("the peer refuses", func(t *testing.T) {
 		h, _, end := olderCreateAndOthers(t, "", peerScript{}, nil)
 		joinPeer(t, h.s.peerPool, peerScript{id: "b", get: aliceAnswer(pb.ContainerState_CONTAINER_STATE_RUNNING, ""), list: aliceListed,
-			delStatus: http.StatusBadRequest, onDelete: func() { finish(end) }})
+			delStatus: http.StatusBadRequest, onDelete: func() { finish(h, end) }})
 		check(t, h, end)
 	})
+}
+
+// No delete can meet the create between the end of its wait and its decision, and
+// it waits for each one.
+func TestLockPendingAfterDeletes(t *testing.T) {
+	s := asyncTestServer(nil)
+	s.pendingCreations["alice"] = &PendingCreation{Username: "alice"}
+	first, second := s.claimCreation("alice"), s.claimCreation("alice")
+	locked := make(chan struct{})
+	go func() {
+		s.lockPendingAfterDeletes("alice")
+		close(locked)
+	}()
+	s.releaseClaim(first)
+	select {
+	case <-locked:
+		t.Fatal("did not wait for the second delete")
+	case <-time.After(50 * time.Millisecond):
+	}
+	s.releaseClaim(second)
+	select {
+	case <-locked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("still waiting after both deletes")
+	}
+	if s.pendingMu.TryRLock() {
+		t.Error("returned without the lock")
+	}
 }
 
 // A delete that succeeds does end a create that finishes while it runs.

@@ -1255,8 +1255,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// GetContainer/ListContainers keep answering CREATING or
 			// PROVISIONING until the box is as usable as a sync create's
 			// answer says it is (#4251).
-			s.awaitDeletes(req.Username)
-			s.pendingMu.Lock()
+			s.lockPendingAfterDeletes(req.Username)
 			pending, exists := s.pendingCreations[req.Username]
 			cancelled := exists && pending.Cancelled
 			// Only a create that succeeded made the box of this name, and
@@ -2467,21 +2466,20 @@ func (s *ContainerServer) releaseClaim(claim creationClaim) {
 	}
 }
 
-// awaitDeletes returns once no delete that met the user's unfinished async
-// create still runs. The create has finished and is about to act on its
-// cancellation, which a delete that is refused takes back: acting on it earlier
-// would remove the box although nothing was deleted (#4894).
-func (s *ContainerServer) awaitDeletes(username string) {
+// lockPendingAfterDeletes locks pendingMu while no delete that met the user's
+// unfinished async create still runs. That create has finished and is about to
+// act on its cancellation, which a delete that is refused takes back: acting on
+// it earlier would remove the box although nothing was deleted (#4894). The lock
+// is kept from the check on, so that no delete comes in between.
+func (s *ContainerServer) lockPendingAfterDeletes(username string) {
 	for {
-		s.pendingMu.RLock()
-		var ended chan struct{}
-		if p := s.pendingCreations[username]; p != nil && p.deletes > 0 {
-			ended = p.deletesEnded
-		}
-		s.pendingMu.RUnlock()
-		if ended == nil {
+		s.pendingMu.Lock()
+		p := s.pendingCreations[username]
+		if p == nil || p.deletes == 0 {
 			return
 		}
+		ended := p.deletesEnded
+		s.pendingMu.Unlock()
 		<-ended
 	}
 }
