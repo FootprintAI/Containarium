@@ -386,11 +386,36 @@ then; the second check only stops a forged answer from being used).
   `http://127.0.0.1:<port>` (the default) instead. A URL whose host is not
   loopback is not checked.
 
-### 7. Blocking Tenant Connections to the Host Loopback and the Cloud Metadata Address (opt-in)
+### 7. Blocking Tenant Connections to the Host Loopback and the Cloud Metadata Address (on by default)
+
+The daemon applies this block at every start and installs the boot unit
+below. It does not on the Kubernetes backend, or when it is not root. Running
+the command by hand applies it without restarting the daemon:
 
 ```bash
 sudo containarium hostharden block-tenant-loopback [--persist]
 ```
+
+To opt a host out, and to undo that:
+
+```bash
+sudo containarium hostharden block-tenant-loopback --disable
+sudo containarium hostharden block-tenant-loopback --enable
+```
+
+`--disable` writes `/etc/containarium/tenant-loopback-block.disabled`, removes
+the rules and the boot unit, and leaves tenant accounts in their group. While
+the file exists neither the daemon nor this command applies the block. To opt
+out **before** upgrading to a release with this default, create the file first:
+
+```bash
+sudo mkdir -p /etc/containarium
+sudo touch /etc/containarium/tenant-loopback-block.disabled
+```
+
+On a host that uses the `iptables-legacy` backend, the daemon's unit does not
+let it write the firewall lock under `/run`, so it logs a `[tenant-block]`
+warning; run the command with `--persist` once by hand there.
 
 A tenant can open a connection to the jump host's own loopback through SSH
 port forwarding (`ssh -L`), because sshd opens it as the tenant's account.
@@ -475,9 +500,10 @@ or not the block is applied; the group does nothing on its own.
 
 Limits:
 
-- Enrollment does not run it. Apply it on a host you can reach another way,
-  then check that tenants can still connect and that `ssh -R` forwards still
-  work.
+- It is on by default (see above). After an upgrade or a first install, check
+  that tenants can still connect and `ssh -R` forwards still work; opt out with
+  `--disable` if something you rely on opened host loopback connections as a
+  tenant account.
 - The rule names the group's numeric id. If the `containarium-tenants` group
   is deleted and created again, it gets a new id and the rule no longer
   matches anyone until the command is run again.
