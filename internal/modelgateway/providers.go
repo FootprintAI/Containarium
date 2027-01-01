@@ -5,7 +5,10 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/footprintai/containarium/internal/config"
 )
 
 // Provider describes one upstream model API the gateway brokers. The two
@@ -37,7 +40,8 @@ type Provider struct {
 	// allow, when set, is the only set of calls the gateway forwards for this
 	// provider; anything else is refused before the real key is looked up. Nil
 	// forwards everything, which is what a provider an operator registers at
-	// runtime (ProvidersFromEnv) gets, since its paths are not known here.
+	// runtime (ProvidersFromEnv) gets by default, since its paths are not known
+	// here. config.EnvGatewayRestrictRegistered gives those a list too.
 	allow allowList
 }
 
@@ -223,12 +227,15 @@ const (
 // provider registry is unchanged by the upgrade.
 //
 // environ takes os.Environ()'s "K=V" shape so the scan is testable without
-// touching the process environment. A malformed entry is an error rather than a
+// touching the process environment. With config.EnvGatewayRestrictRegistered set
+// to "1" in it, every provider returned forwards only the calls in
+// registeredAllowList (allow.go). A malformed entry is an error rather than a
 // silently missing provider: a boxed agent pointed at a provider that didn't
 // register would fail with a confusing 404 from the gateway instead.
 func ProvidersFromEnv(environ []string) (map[string]*Provider, error) {
 	out := map[string]*Provider{}
 	builtin := DefaultProviders()
+	restrict := slices.Contains(environ, config.EnvGatewayRestrictRegistered+"=1")
 	for _, kv := range environ {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok || !strings.HasSuffix(k, envUpstreamURLSuffix) {
@@ -253,6 +260,9 @@ func ProvidersFromEnv(environ []string) (map[string]*Provider, error) {
 			return nil, fmt.Errorf("modelgateway: %s=%q must be an http(s) URL with a host", k, v)
 		}
 		out[name] = NewOpenAICompatibleProvider(name, v)
+		if restrict {
+			out[name].allow = registeredAllowList()
+		}
 	}
 	return out, nil
 }

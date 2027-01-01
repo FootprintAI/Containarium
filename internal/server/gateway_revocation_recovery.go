@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -34,12 +35,16 @@ import (
 // revocation list installs late. It reads the current store on every call, so
 // a store installed after the gateway was built is consulted with no restart.
 // Until then no token is revoked: the answer the gateway gives with no checker
-// at all, so the window is no worse than before.
+// at all, so the window is no worse than before. With failClosed (set before
+// the gateway serves) it returns an error instead, and the gateway refuses.
 type liveGatewayRevocations struct {
-	slot *storeSlot[auth.RevocationStore]
+	failClosed bool
+	slot       *storeSlot[auth.RevocationStore]
 }
 
 var _ modelgateway.RevocationChecker = (*liveGatewayRevocations)(nil)
+
+var errRevocationsPending = errors.New("the revocation list is not installed yet")
 
 func newLiveGatewayRevocations() *liveGatewayRevocations {
 	return &liveGatewayRevocations{slot: newStoreSlot[auth.RevocationStore](nil)}
@@ -51,6 +56,9 @@ func (l *liveGatewayRevocations) install(st auth.RevocationStore) { l.slot.Store
 func (l *liveGatewayRevocations) IsRevoked(ctx context.Context, jti string) (bool, error) {
 	st := l.slot.Load()
 	if st == nil {
+		if l.failClosed {
+			return false, errRevocationsPending
+		}
 		return false, nil
 	}
 	return st.IsRevoked(ctx, jti)

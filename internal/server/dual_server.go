@@ -2814,15 +2814,25 @@ skipAppHosting:
 			// the live adapter, which reads the store installed in-process
 			// on every call (#3365), so a revoked token is rejected from the
 			// install on with no restart.
+			//
+			// With fail-closed on, the live adapter reports the pending store
+			// as an error, so calls are refused until the install.
+			revocationFailClosed := os.Getenv(appconfig.EnvGatewayRevocationFailClosed) == "1"
 			var gwRevocations modelgateway.RevocationChecker
 			if revocationStoreLocal != nil {
 				gwRevocations = revocationStoreLocal
 			} else if revocationLateInstall {
+				gatewayRevocationsLive.jti.failClosed = revocationFailClosed
 				gwRevocations = gatewayRevocationsLive.jti
 				log.Printf("Warning: model-gateway revocation check is off until the JWT revocation list installs in-process (Postgres unavailable at startup); revoked gateway tokens are rejected from the install on, with no restart")
 			} else {
 				log.Printf("Warning: model-gateway has no revocation store (no Postgres) — issued gateway tokens cannot be killed before they expire")
+				if revocationFailClosed {
+					log.Printf("Warning: %s is on and there is no revocation store: every model call is refused", appconfig.EnvGatewayRevocationFailClosed)
+				}
 			}
+			log.Printf("model-gateway: revocation fail-closed=%t, registered providers restricted=%t (each is on only when its variable is exactly \"1\")",
+				revocationFailClosed, os.Getenv(appconfig.EnvGatewayRestrictRegistered) == "1")
 			// Per-tenant quota + the graduated response ladder. Nil unless the
 			// operator configured a budget or turned the detectors on, so an
 			// existing deployment's behavior is unchanged by the upgrade.
@@ -2870,7 +2880,7 @@ skipAppHosting:
 				gwOwnerRevocations = gatewayRevocationsLive.owners
 				log.Printf("Warning: model-gateway owner revocations are in-memory until the JWT revocation list installs in-process (Postgres unavailable at startup); cutoffs recorded meanwhile are carried into Postgres then")
 			} else {
-				gwOwnerRevocations = gatewayOwnerRevocations(ownerRevocationStoreLocal)
+				gwOwnerRevocations = gatewayOwnerRevocations(ownerRevocationStoreLocal, revocationFailClosed)
 			}
 			// One typed event per proxied call, read back by TailRunLog (#2928).
 			gwCalls := modelgateway.NewCallLog()
@@ -2884,6 +2894,7 @@ skipAppHosting:
 				// Hosted multi-tenant daemons refuse an owner with no key rather
 				// than bill the operator's global key. Default off.
 				DisableGlobalKeyFallback: os.Getenv(appconfig.EnvGatewayNoGlobalKeyFallback) == "1",
+				RevocationFailClosed:     revocationFailClosed,
 				Sink:                     gwSink,
 				Revocations:              gwRevocations,
 				OwnerRevocations:         gwOwnerRevocations,
@@ -3630,6 +3641,11 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		go ds.notifyServer.RunNotifyWatcher(ctx)
 	}
 	ds.credentialWatch.start(ctx)
+	// Tenant accounts may not reach the host's loopback or the cloud metadata
+	// address over SSH forwarding, unless the host opted out. Not on the
+	// Kubernetes backend, which has no host accounts for tenants. Runs beside
+	// startup: a held account lock must not delay serving.
+	ds.startTenantLoopbackDefault(hostTenantBlockStart())
 	// Register this primary with the sentinel (no-op if --public-hostname is unset).
 	runPrimaryRegistration(ctx, PrimaryRegisterConfig{
 		SentinelURL:       ds.config.SentinelURL,
