@@ -144,10 +144,10 @@ func parseBoxHookProbe(out string) (*pb.GetBoxHookResponse, error) {
 }
 
 // boxHookFromPeer forwards the read to the backend that holds the box, as
-// start, stop and resize do.
+// start, stop and resize do. A peer's request is not sent on (#4869).
 func (s *ContainerServer) boxHookFromPeer(ctx context.Context, username string) (*pb.GetBoxHookResponse, error) {
 	notFound := status.Errorf(codes.NotFound, "box %q not found", username)
-	if s.peerPool == nil {
+	if s.peerPool == nil || isPeerFetch(ctx) {
 		return nil, notFound
 	}
 	authToken := extractAuthToken(ctx)
@@ -160,7 +160,7 @@ func (s *ContainerServer) boxHookFromPeer(ctx context.Context, username string) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, boxHookForwardTimeout)
 	defer cancel()
-	body, code, err := peer.ForwardRequestCtx(ctx, http.MethodGet, "/v1/containers/"+url.PathEscape(username)+"/box-hook", authToken, nil)
+	body, code, err := peer.forwardPeerFetchCtx(ctx, http.MethodGet, "/v1/containers/"+url.PathEscape(username)+"/box-hook", authToken, nil)
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "ask backend %s: %v", peer.ID, err)
 	}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lxc/incus/v7/shared/api"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -19,6 +20,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/events"
+	"github.com/footprintai/containarium/internal/metrics/platformstats"
 	"github.com/footprintai/containarium/internal/security"
 	"github.com/footprintai/containarium/pkg/core/container"
 	"github.com/footprintai/containarium/pkg/core/incus"
@@ -58,11 +61,15 @@ func newReciprocalDaemon(t *testing.T, tenant string) *reciprocalDaemon {
 	// a box that is there. No state is given, so a start and a stop both act.
 	mock.GetContainerFunc = func(asked string) (*incus.ContainerInfo, error) {
 		if asked != name {
-			return nil, fmt.Errorf("%s: not found", asked)
+			return nil, api.StatusErrorf(http.StatusNotFound, "Instance not found")
 		}
 		return &incus.ContainerInfo{Name: name}, nil
 	}
-	d := &reciprocalDaemon{s: &ContainerServer{manager: container.NewWithBackend(mock)}, mock: mock}
+	d := &reciprocalDaemon{s: &ContainerServer{
+		manager:       container.NewWithBackend(mock),
+		platformStats: platformstats.New(),                // a delete counts itself
+		emitter:       events.NewEmitter(events.NewBus()), // and reports the box gone
+	}, mock: mock}
 	srv := httptest.NewServer(d)
 	t.Cleanup(srv.Close)
 	d.addr = srv.Listener.Addr().String()
@@ -137,6 +144,16 @@ func (d *reciprocalDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		resp, err = d.s.RemoveCollaborator(ctx, &pb.RemoveCollaboratorRequest{OwnerUsername: owner, CollaboratorUsername: "dave"})
 	case r.Method == http.MethodGet && call == "collaborators":
 		resp, err = d.s.ListCollaborators(ctx, &pb.ListCollaboratorsRequest{OwnerUsername: owner})
+	case r.Method == http.MethodGet && call == "debug":
+		resp, err = d.s.DebugContainer(ctx, &pb.DebugContainerRequest{Username: owner})
+	case r.Method == http.MethodGet && call == "box-hook":
+		resp, err = d.s.GetBoxHook(ctx, &pb.GetBoxHookRequest{Username: owner})
+	case r.Method == http.MethodPost && call == "box-hook:refresh":
+		resp, err = d.s.RefreshBoxHook(ctx, refreshHookReq(owner))
+	case r.Method == http.MethodGet && owner != "" && call == "":
+		resp, err = d.s.GetContainer(ctx, &pb.GetContainerRequest{Username: owner})
+	case r.Method == http.MethodDelete && owner != "" && call == "":
+		resp, err = d.s.DeleteContainer(ctx, &pb.DeleteContainerRequest{Username: owner, BackendId: r.URL.Query().Get("backend_id")})
 	case r.URL.Path == "/v1/containers":
 		resp, err = d.s.ListContainers(ctx, &pb.ListContainersRequest{})
 	case r.URL.Path == "/v1/metrics":
@@ -584,6 +601,152 @@ func TestReciprocalPeers_ClamavActionsAreForwardedOnce(t *testing.T) {
 			wantStrings(t, "requests to the peer for a marked request", b.takeRequests())
 		})
 	}
+}
+
+func refreshHookReq(username string) *pb.RefreshBoxHookRequest {
+	return &pb.RefreshBoxHookRequest{Username: username, Release: "v1.2.3", Sha256: strings.Repeat("a", 64)}
+}
+
+// #4869: a debug, a box-hook read or refresh, and a delete of a box on the peer
+// are sent there once, with the marker, and the peer does not ask back. That
+// also holds when both daemons list the box and neither has it. A marked one
+// asks no peer.
+func TestReciprocalPeers_DebugBoxHookAndDeleteAreForwardedOnce(t *testing.T) {
+	admin := auth.ContextWithTestSubject(t.Context(), "admin", auth.RoleAdmin)
+	for _, tc := range []struct {
+		name, path string
+		// call returns what the daemon answered: a word for a success.
+		call func(*ContainerServer, context.Context) (string, error)
+		// The answers, or parts of the errors: of a peer that has the box, of
+		// one that only lists it, and of this daemon to a marked request.
+		served, notServed, marked string
+	}{
+		{"debug", "/v1/containers/bob/debug",
+			func(s *ContainerServer, ctx context.Context) (string, error) {
+				resp, err := s.DebugContainer(ctx, &pb.DebugContainerRequest{Username: "bob"})
+				return resp.GetContainerState(), err
+			}, "running", "missing", "missing"},
+		{"box-hook read", "/v1/containers/bob/box-hook",
+			func(s *ContainerServer, ctx context.Context) (string, error) {
+				resp, err := s.GetBoxHook(ctx, &pb.GetBoxHookRequest{Username: "bob"})
+				return resp.GetStatus().String(), err
+			}, "BOX_HOOK_STATUS_NOT_INSTALLED", "returned status 500", `box "bob" not found`},
+		// The peer's box has no agent-box to replace, which only it can say.
+		{"box-hook refresh", "/v1/containers/bob/box-hook:refresh",
+			func(s *ContainerServer, ctx context.Context) (string, error) {
+				_, err := s.RefreshBoxHook(ctx, refreshHookReq("bob"))
+				return "refreshed", err
+			}, "could not refresh", "could not refresh", `box "bob" not found`},
+		{"delete", "/v1/containers/bob",
+			func(s *ContainerServer, ctx context.Context) (string, error) {
+				resp, err := s.DeleteContainer(ctx, &pb.DeleteContainerRequest{Username: "bob"})
+				return resp.GetMessage(), err
+			}, "deleted on backend backend-b", "returned status 500", "Instance not found"},
+	} {
+		wantAnswer := func(t *testing.T, s *ContainerServer, ctx context.Context, want string) {
+			t.Helper()
+			withinDeadline(t, func() {
+				got, err := tc.call(s, ctx)
+				if err != nil {
+					got = err.Error()
+				}
+				if !strings.Contains(got, want) {
+					t.Errorf("answer = %q, want %q in it", got, want)
+				}
+			})
+		}
+		// check asks a for bob's box, which its peer b lists.
+		check := func(t *testing.T, a, b *reciprocalDaemon, want string) {
+			t.Helper()
+			wantAnswer(t, a.s, admin, want)
+			wantStrings(t, "requests to the peer", b.takeRequests(), "/v1/containers marked", tc.path+" marked")
+			wantStrings(t, "requests back", a.takeRequests())
+
+			wantAnswer(t, a.s, markedAsPeerFetch(admin), tc.marked)
+			wantStrings(t, "requests to the peer for a marked request", b.takeRequests())
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := newReciprocalPair(t)
+			b.mock.GetContainerFunc = func(name string) (*incus.ContainerInfo, error) {
+				return &incus.ContainerInfo{Name: name, State: "Running"}, nil
+			}
+			b.s.boxRunExec = func(string, string) (string, error) { return "not_installed\n", nil }
+			var deleted []string
+			b.mock.DeleteContainerFunc = func(name string) error {
+				deleted = append(deleted, name)
+				return nil
+			}
+			check(t, a, b, tc.served)
+			if tc.name == "delete" {
+				wantStrings(t, "boxes the peer deleted", deleted, "bob-container")
+			}
+		})
+		t.Run(tc.name+" of a shared box", func(t *testing.T) {
+			a, b := newReciprocalDaemon(t, "bob"), newReciprocalDaemon(t, "bob")
+			joinReciprocalPeers(t, a, b)
+			for _, d := range []*reciprocalDaemon{a, b} {
+				d.mock.GetContainerFunc = func(string) (*incus.ContainerInfo, error) {
+					return nil, api.StatusErrorf(http.StatusNotFound, "Instance not found")
+				}
+			}
+			check(t, a, b, tc.notServed)
+		})
+	}
+}
+
+// #4869: a marked get asks no peer, also when this daemon sent a create of the
+// user there. A client's get still does, with the marker.
+func TestReciprocalPeers_MarkedGetStaysLocal(t *testing.T) {
+	admin := auth.ContextWithTestSubject(t.Context(), "admin", auth.RoleAdmin)
+	req := &pb.GetContainerRequest{Username: "bob"}
+	for _, tc := range []struct {
+		name    string
+		created bool // a has a create of bob's box on record, sent to b
+		asked   []string
+	}{
+		{"listed box", false, []string{"/v1/containers marked"}},
+		{"forwarded create", true, []string{"/v1/containers marked", "/v1/containers/bob marked"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := newReciprocalPair(t)
+			if tc.created {
+				a.s.applyForwardedCreation("bob", a.s.nextForwardedCreationSeq(), "backend-b", time.Now())
+			}
+			withinDeadline(t, func() {
+				if resp, err := a.s.GetContainer(markedAsPeerFetch(admin), req); status.Code(err) != codes.NotFound {
+					t.Errorf("marked get = %v, %v, want NotFound", resp, err)
+				}
+			})
+			wantStrings(t, "requests to the peer for a marked request", b.takeRequests())
+
+			withinDeadline(t, func() {
+				resp, err := a.s.GetContainer(admin, req)
+				if err != nil || resp.GetContainer().GetBackendId() != "backend-b" {
+					t.Errorf("get = %v, %v, want the box on backend-b", resp, err)
+				}
+			})
+			wantStrings(t, "requests to the peer", b.takeRequests(), tc.asked...)
+			wantStrings(t, "requests back", a.takeRequests())
+		})
+	}
+}
+
+// A marked delete that names another backend is refused: it neither goes there
+// nor removes this daemon's own box instead.
+func TestReciprocalPeers_MarkedDeleteOfANamedPeer(t *testing.T) {
+	a, b := newReciprocalPair(t)
+	a.mock.DeleteContainerFunc = func(name string) error {
+		t.Errorf("deleted %s", name)
+		return nil
+	}
+	admin := auth.ContextWithTestSubject(t.Context(), "admin", auth.RoleAdmin)
+	withinDeadline(t, func() {
+		_, err := a.s.DeleteContainer(markedAsPeerFetch(admin), &pb.DeleteContainerRequest{Username: "alice", BackendId: "backend-b"})
+		if status.Code(err) != codes.FailedPrecondition {
+			t.Errorf("err = %v, want FailedPrecondition", err)
+		}
+	})
+	wantStrings(t, "requests to the peer", b.takeRequests())
 }
 
 // System info and the ClamAV reads ask a peer with the marker, and a marked

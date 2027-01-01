@@ -119,6 +119,8 @@ All container operations follow the same pattern:
 2. On failure (container not found), search all healthy peers
 3. Forward the request to the peer that owns the container
 
+The peer handles a forwarded get, delete, debug, box-hook read or refresh, start, stop, resize, disk cleanup, collaborator call or terminal itself. It does not ask its own peers or send the request on, so two daemons that list each other do not keep asking each other. A box that only a peer's own peer has is therefore not reached: list that backend as a peer of this daemon too.
+
 ### One user with boxes on two backends
 
 A read and a delete choose the box by the same rule:
@@ -160,6 +162,9 @@ Any other backend being unreachable does not stop a delete. When the delete goes
 | Create Container | POST | `/v1/containers` (target peer by `backend_id`) |
 | Get Container | GET | `/v1/containers/{username}` |
 | Delete Container | DELETE | `/v1/containers/{username}` |
+| Debug Container | GET | `/v1/containers/{username}/debug` |
+| Read Box Hook | GET | `/v1/containers/{username}/box-hook` |
+| Refresh Box Hook | POST | `/v1/containers/{username}/box-hook:refresh` |
 | Start/Stop | POST | `/v1/containers/{username}/start\|stop` |
 | Resize | PUT | `/v1/containers/{username}/resize` |
 | Cleanup Disk | POST | `/v1/containers/{username}/cleanup-disk` |

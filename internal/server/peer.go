@@ -1197,8 +1197,8 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 }
 
 // peerFetchMDKey marks a request that a daemon sends to its peer about the
-// peer's own data: a list, metrics, system info or ClamAV read, or a start, stop,
-// resize, ClamAV install or ClamAV scan of a box the peer has. The peer handles
+// peer's own data: a list, metrics, system info or ClamAV read, or a call for a
+// box the peer has, such as a get, debug, start, stop or delete. The peer handles
 // it alone: peers that list each other would otherwise ask each other without
 // end (#4869). Any caller can send it, so it may only narrow what a request
 // reaches and never grants access.
@@ -1446,6 +1446,11 @@ func (pc *PeerClient) forwardPeerFetch(method, path, authToken string, body []by
 	return pc.forwardRequest(method, path, authToken, body, http.Header{peerFetchHeader: {"1"}})
 }
 
+// forwardPeerFetchCtx is forwardPeerFetch with a caller-supplied context.
+func (pc *PeerClient) forwardPeerFetchCtx(ctx context.Context, method, path, authToken string, body []byte) ([]byte, int, error) {
+	return pc.forwardRequestCtx(ctx, method, path, authToken, body, http.Header{peerFetchHeader: {"1"}})
+}
+
 // ForwardRequestCtx is ForwardRequest with a caller-supplied context, so a
 // caller with its own (shorter) budget can cancel the in-flight request
 // instead of leaving it running to the fixed default timeout.
@@ -1561,9 +1566,10 @@ func (pc *PeerClient) ForwardGetMetrics(authToken string, username string) ([]by
 }
 
 // ForwardDebugContainer fetches a debug diagnostic for a container from a peer.
+// It carries the peer-fetch marker: the peer does not send it on (#4869).
 func (pc *PeerClient) ForwardDebugContainer(authToken string, username string) ([]byte, error) {
 	path := fmt.Sprintf("/v1/containers/%s/debug", username)
-	body, status, err := pc.ForwardRequest("GET", path, authToken, nil)
+	body, status, err := pc.forwardPeerFetch("GET", path, authToken, nil)
 	if err != nil {
 		return nil, fmt.Errorf("forward debug to %s: %w", pc.ID, err)
 	}

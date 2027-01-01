@@ -1821,7 +1821,8 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		// Also read before the lists: a delete applied while they are
 		// fetched forgets the older create, but a list may still name its box.
 		olderBoxes := s.olderBoxBackends(fwdRec)
-		if s.peerPool != nil {
+		// A peer's request is answered from this daemon alone (#4869).
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			ch := s.choosePeerBox(authToken, req.Username, fwdRec, olderBoxes)
 			if ch.box != nil {
@@ -1960,7 +1961,7 @@ const (
 	// that does not choose never reaches a peer.
 	deleteLocalOnly deleteReach = iota
 	// deleteOnAnyBackend is the delete RPC's reach: this daemon's box, else
-	// the peer that holds it.
+	// the peer that holds it. A delete sent by a peer stays here (#4869).
 	deleteOnAnyBackend
 )
 
@@ -2006,6 +2007,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 			return nil, err
 		}
 		if !own {
+			if isPeerFetch(ctx) {
+				return nil, status.Errorf(codes.FailedPrecondition, "nothing was deleted for %q: a delete sent by a peer is not sent on to backend %q", req.Username, req.BackendId)
+			}
 			if err := s.deleteOnNamedPeer(ctx, req); err != nil {
 				return nil, err
 			}
@@ -2024,7 +2028,8 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 	var newer newerPeerDelete
 	checkedPeer := ""
 	_, onK8s := s.k8sBoxes()
-	asksPeers := !onK8s && s.peerPool != nil && reach == deleteOnAnyBackend
+	// A delete sent by a peer is for this daemon's own box (#4869).
+	asksPeers := !onK8s && s.peerPool != nil && reach == deleteOnAnyBackend && !isPeerFetch(ctx)
 	if asksPeers {
 		if checkedPeer = s.newerCreatePeer(req.Username); checkedPeer != "" {
 			if newer, err = s.chooseNewerPeerDelete(ctx, req, fwdRec, olderBoxes, checkedPeer); err != nil {
@@ -2141,7 +2146,7 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		// to a peer since lets it go on (#4847).
 		// Nor does it go on when this daemon could not delete its own box or
 		// could not tell whether it has one: that error is the answer (#4803).
-		if s.peerPool != nil && reach == deleteOnAnyBackend && noInstance && failedCreate == nil && (!createInFlight || newerPeer != "") {
+		if asksPeers && noInstance && failedCreate == nil && (!createInFlight || newerPeer != "") {
 			s.settleDelete(req.Username, deleteSeq, true)
 			d, refused := newer.withoutBoxHere, newer.withoutBoxErr
 			switch {

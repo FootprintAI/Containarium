@@ -50,8 +50,9 @@ func (s *ContainerServer) DebugContainer(ctx context.Context, req *pb.DebugConta
 
 	// Not found on this backend's local manager — the container may live on
 	// a peer. Forward the whole diagnostic there instead of reporting
-	// "missing" against this host's (irrelevant) host-user/sshd state.
-	if resp.ContainerState == "missing" && s.peerPool != nil {
+	// "missing" against this host's (irrelevant) host-user/sshd state. Not for
+	// a peer's request: that is about this host (#4869).
+	if resp.ContainerState == "missing" && s.peerPool != nil && !isPeerFetch(ctx) {
 		authToken := extractAuthToken(ctx)
 		peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 		if peer != nil {
