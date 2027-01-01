@@ -286,6 +286,7 @@ type containerResponse struct {
 	// Why a failed async create failed (#4250).
 	ProvisioningError string `json:"provisioningError"`
 	BackendID         string `json:"backendId"`
+	DeletePolicy      string `json:"deletePolicy"` // protojson enum name, e.g. DELETE_POLICY_PROTECTED
 }
 
 type resourceLimits struct {
@@ -364,6 +365,10 @@ func containerToIncusInfo(c *containerResponse) incus.ContainerInfo {
 	info.ProvisioningWarnings = c.ProvisioningWarnings
 	info.ProvisioningError = c.ProvisioningError
 	info.BackendID = c.BackendID
+	// `prune` skips protected boxes (#284).
+	if c.DeletePolicy == pb.DeletePolicy_DELETE_POLICY_PROTECTED.String() {
+		info.DeletePolicy = incus.DeletePolicyProtected
+	}
 
 	return info
 }

@@ -1155,6 +1155,9 @@ func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.Container
 			// Kept from the box's create (#4200); GetContainer answers a
 			// peer's box from this list.
 			ProvisioningWarnings []string `json:"provisioningWarnings"`
+			// Protection from bulk deletion (#284); `prune` reads it from
+			// this daemon's list.
+			DeletePolicy string `json:"deletePolicy"`
 		} `json:"containers"`
 	}
 	if err := json.Unmarshal(body, &data); err != nil {
@@ -1176,6 +1179,11 @@ func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.Container
 		// flag was recorded.
 		podmanEnabled := c.PodmanEnabled == nil || *c.PodmanEnabled
 
+		deletePolicy := ""
+		if c.DeletePolicy == pb.DeletePolicy_DELETE_POLICY_PROTECTED.String() {
+			deletePolicy = incus.DeletePolicyProtected
+		}
+
 		createdAt, _ := c.CreatedAt.Int64() // 0, "not known", when absent
 		earliest, latest := clock.created(createdAt)
 		relayedFrom := ""
@@ -1189,6 +1197,7 @@ func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.Container
 			RelayedFrom:     relayedFrom,
 
 			Name:          c.Name,
+			DeletePolicy:  deletePolicy,
 			PodmanEnabled: podmanEnabled,
 			State:         state,
 			IPAddress:     c.Network.IPAddress,

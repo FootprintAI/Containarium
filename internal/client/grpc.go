@@ -2428,6 +2428,10 @@ func applyProtoLifecycle(info *incus.ContainerInfo, c *pb.Container) {
 	// Why a failed async create failed (#4250).
 	info.ProvisioningError = c.ProvisioningError
 	info.BackendID = c.BackendId
+	// `prune` skips protected boxes (#284).
+	if c.DeletePolicy == pb.DeletePolicy_DELETE_POLICY_PROTECTED {
+		info.DeletePolicy = incus.DeletePolicyProtected
+	}
 }
 
 // QueryTraceEvents reads one page of a session's agent task trace via gRPC

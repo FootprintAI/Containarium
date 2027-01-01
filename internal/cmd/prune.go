@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/pkg/core/incus"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"github.com/spf13/cobra"
 )
 
@@ -71,8 +72,11 @@ func runPrune(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("refusing to prune without a filter: pass at least one of --state, --name-contains, --older-than, --label (they combine with AND to narrow the set)")
 	}
 
+	var state pb.ContainerState // UNSPECIFIED = don't filter on state
 	switch pruneState {
-	case "", "running", "stopped":
+	case "":
+	case "running", "stopped":
+		state = containerState(pruneState)
 	default:
 		return fmt.Errorf("--state must be 'running' or 'stopped', got %q", pruneState)
 	}
@@ -97,7 +101,7 @@ func runPrune(_ *cobra.Command, _ []string) error {
 	}
 
 	now := time.Now()
-	matches := filterForPrune(containers, pruneState, pruneNameContains, olderThan, labelFilter, now)
+	matches := filterForPrune(containers, state, pruneNameContains, olderThan, labelFilter, now)
 
 	if len(matches) == 0 {
 		fmt.Println("No containers match the filter — nothing to prune.")
@@ -145,11 +149,11 @@ func runPrune(_ *cobra.Command, _ []string) error {
 // filterForPrune is the pure selection logic: which containers match the
 // filters. Core containers and protected boxes (#284) are NEVER matched
 // (infrastructure + runner safety, regardless of the other filters). Filters
-// combine with AND. olderThan == 0 / state == "" / nameContains == "" /
+// combine with AND. olderThan == 0 / state UNSPECIFIED / nameContains == "" /
 // empty labels each mean "don't filter on that". A box with no CreatedAt is
 // excluded by an olderThan filter (can't prove it's old enough). Pure — no IO,
 // `now` injected — so it's unit-tested directly.
-func filterForPrune(containers []incus.ContainerInfo, state, nameContains string, olderThan time.Duration, labels map[string]string, now time.Time) []incus.ContainerInfo {
+func filterForPrune(containers []incus.ContainerInfo, state pb.ContainerState, nameContains string, olderThan time.Duration, labels map[string]string, now time.Time) []incus.ContainerInfo {
 	var matches []incus.ContainerInfo
 	for _, c := range containers {
 		if c.Role.IsCoreRole() {
@@ -161,10 +165,7 @@ func filterForPrune(containers []incus.ContainerInfo, state, nameContains string
 		if c.DeletePolicy == incus.DeletePolicyProtected {
 			continue
 		}
-		if state == "running" && !strings.EqualFold(c.State, "Running") {
-			continue
-		}
-		if state == "stopped" && !strings.EqualFold(c.State, "Stopped") {
+		if state != pb.ContainerState_CONTAINER_STATE_UNSPECIFIED && containerState(c.State) != state {
 			continue
 		}
 		if nameContains != "" &&
@@ -183,6 +184,15 @@ func filterForPrune(containers []incus.ContainerInfo, state, nameContains string
 		matches = append(matches, c)
 	}
 	return matches
+}
+
+// containerState reads a ContainerInfo.State as the proto enum. The spelling
+// depends on where the listing came from: a daemon answers the enum name
+// ("CONTAINER_STATE_RUNNING") over HTTP and gRPC, local mode answers Incus's
+// "Running". An unknown spelling is UNSPECIFIED, so it matches no filter.
+func containerState(s string) pb.ContainerState {
+	name := strings.TrimPrefix(strings.ToUpper(s), "CONTAINER_STATE_")
+	return pb.ContainerState(pb.ContainerState_value["CONTAINER_STATE_"+name])
 }
 
 // pruneDeleteKey is the identifier delete is addressed by: the container's
