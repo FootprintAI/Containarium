@@ -26,6 +26,10 @@ type SecurityServer struct {
 	scanner        *security.Scanner
 	peerPool       *PeerPool
 	localBackendID string
+
+	// lookupLocalBox replaces incusClient.GetContainer in hasLocalBox. Tests
+	// only; nil in production.
+	lookupLocalBox func(containerName string) (*incus.ContainerInfo, error)
 }
 
 // SetPeerPool sets the peer pool for including peer containers in security summaries.
@@ -286,6 +290,27 @@ func (s *SecurityServer) fetchPeerSummaries(ctx context.Context) (summaries []*p
 	return
 }
 
+// hasLocalBox reports whether this daemon is known to have the box. It is false
+// when there is no runtime to ask or the lookup fails: a box that cannot be
+// confirmed here may be on a peer that did not answer.
+func (s *SecurityServer) hasLocalBox(containerName string) bool {
+	lookup := s.lookupLocalBox
+	if lookup == nil {
+		if s.incusClient == nil {
+			return false
+		}
+		lookup = s.incusClient.GetContainer
+	}
+	info, err := lookup(containerName)
+	if err != nil {
+		if !incus.IsNotFound(err) {
+			log.Printf("[security] could not check whether %q is on this daemon: %q", containerName, err.Error())
+		}
+		return false
+	}
+	return info != nil
+}
+
 // TriggerClamavScan enqueues a scan job for ONE container asynchronously and
 // returns immediately. container_name is required (#2631): the platform no
 // longer starts scans of every box, because a malware scan is something a box's
@@ -330,11 +355,12 @@ func (s *SecurityServer) TriggerClamavScan(ctx context.Context, req *pb.TriggerC
 				ScannedCount: 1,
 			}, nil
 		}
-		if len(unreachablePeers) > 0 {
+		if len(unreachablePeers) > 0 && !s.hasLocalBox(req.ContainerName) {
 			// #1905: falling through to the local scanner below would
 			// enqueue a scan against a container that isn't on this
 			// host, silently producing a no-op or a confusing local
-			// "not found" instead of surfacing the real cause.
+			// "not found" instead of surfacing the real cause. A box that
+			// is on this host does not need the peer (#4869).
 			return nil, fmt.Errorf("cannot trigger scan for %q: %d backend(s) unreachable (%q)",
 				req.ContainerName, len(unreachablePeers), unreachablePeers[0].Reason)
 		}
@@ -380,7 +406,8 @@ func (s *SecurityServer) InstallClamav(ctx context.Context, req *pb.InstallClama
 	}
 	// A box on a peer backend is installed by the daemon that owns it, exactly
 	// like TriggerClamavScan (#2683). An owning peer that cannot be reached must
-	// not fall through to the local lookup, which would report the box missing.
+	// not fall through to the local install, which would report the box missing,
+	// unless the box is on this daemon (#4869).
 	// A request from a peer is for this daemon and is not sent on (#4869).
 	if s.peerPool != nil && !isPeerFetch(ctx) {
 		username := strings.TrimSuffix(req.GetContainerName(), "-container")
@@ -397,7 +424,7 @@ func (s *SecurityServer) InstallClamav(ctx context.Context, req *pb.InstallClama
 			}
 			return resp, nil
 		}
-		if len(unreachable) > 0 {
+		if len(unreachable) > 0 && !s.hasLocalBox(req.GetContainerName()) {
 			return nil, status.Errorf(codes.Unavailable,
 				"cannot install ClamAV for %s: %d backend(s) unreachable (%s)",
 				req.GetContainerName(), len(unreachable), unreachable[0].Reason)
