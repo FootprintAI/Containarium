@@ -424,8 +424,9 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 	failure, _ := c.state.callNoteFor(c.in.SessionID, c.in.ToolUseID)
 	note := callNote{Scanned: res.notScanned == "", NotScanned: res.notScanned, NoticeExpected: res.noticeExpected,
 		FailedHidden: failure.FailedHidden,
-		Markers:      addedMarkers(c.in.ToolResponse, redacted),
+		Zeroed:       redacted != nil && res.zeroed,
 		HiddenValue:  res.hiddenValue && markerExpected(c.in.ToolName, c.in.ToolResponse)}
+	note.Markers, note.Quoted = addedMarkers(c.in.ToolResponse, redacted)
 	c.state.noteCall(c.in.SessionID, c.in.ToolUseID, note)
 	c.recordScan(c.in.ToolName, c.in.ToolUseID, pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT,
 		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PENDING, res)
@@ -467,28 +468,43 @@ func (c *call) postToolUseFailure(ctx context.Context) error {
 	return nil
 }
 
-// addedMarkers lists the markers replacement holds and original did not.
-func addedMarkers(original, replacement []byte) []string {
-	var added []string
+// addedMarkers lists the markers replacement holds more often than original
+// does, and how often original holds those it has.
+func addedMarkers(original, replacement []byte) (added []string, quoted map[string]int) {
 	seen := map[string]bool{}
 	for _, m := range markerRE.FindAll(replacement, -1) {
-		if s := string(m); !seen[s] && !bytes.Contains(original, m) {
-			seen[s] = true
-			added = append(added, s)
+		s := string(m)
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		before := bytes.Count(original, m)
+		if bytes.Count(replacement, m) <= before {
+			continue
+		}
+		added = append(added, s)
+		if before > 0 {
+			if quoted == nil {
+				quoted = map[string]int{}
+			}
+			quoted[s] = before
 		}
 	}
-	return added
+	return added, quoted
 }
 
-// replacementRejected reports that a replacement adding markers was asked
-// for and none of them is in what is about to be sent.
-func replacementRejected(markers []string, sent []byte) bool {
-	for _, m := range markers {
-		if bytes.Contains(sent, []byte(m)) {
+// replacementRejected reports that a replacement was asked for and what is
+// about to be sent shows none of it: no added marker more often than the
+// result already held it. found says the engine found a value in what is
+// sent, which is the only sign left when the replacement only zeroed a
+// number.
+func replacementRejected(note callNote, sent []byte, found bool) bool {
+	for _, m := range note.Markers {
+		if bytes.Count(sent, []byte(m)) > note.Quoted[m] {
 			return false
 		}
 	}
-	return len(markers) > 0
+	return len(note.Markers) > 0 || note.Zeroed && found
 }
 
 // recordMarkersLeftInInput notes a marker still present, after the tool
@@ -623,7 +639,7 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 			}
 		}
 		foundHere := why != "" && len(res.hits) > 0
-		if why == "" && (len(res.hits) > 0 || note.HiddenValue && !savedOutput(tc.ToolName, tc.ToolResponse)) && replacementRejected(note.Markers, tc.ToolResponse) {
+		if why == "" && (len(res.hits) > 0 || note.HiddenValue && !savedOutput(tc.ToolName, tc.ToolResponse)) && replacementRejected(note, tc.ToolResponse, len(res.hits) > 0) {
 			why = "the agent did not use the replacement PostToolUse returned"
 			foundHere = true
 		}
@@ -761,7 +777,7 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 func (c *call) settleBatchNotes() {
 	for _, tc := range c.in.ToolCalls {
 		if note, _ := c.state.callNoteFor(c.in.SessionID, tc.ToolUseID); len(note.Markers) > 0 {
-			note.Markers, note.HiddenValue = nil, false
+			note.Markers, note.Quoted, note.Zeroed, note.HiddenValue = nil, nil, false, false
 			c.state.noteCall(c.in.SessionID, tc.ToolUseID, note)
 		}
 	}
