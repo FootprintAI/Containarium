@@ -264,6 +264,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MCP server from v0.161.3 or older ignores the field, so `delete --force` and
   forced runner removal can report the box removed, and `create --force` goes on
   to request a replacement beside the newer create instead of stopping.
+- **Check scheduled `prune --state` jobs before upgrading the CLI** (#4876).
+  Against a daemon, `prune --state running|stopped` matched nothing until now.
+  A job such as `prune --state stopped --yes` will start to delete the boxes it
+  matches. Run the same filter with `--dry-run` first.
+- **Kubernetes daemons with a hand-written role need `get` and `patch` on
+  namespaces** (#4878). Without them, creates and deletes of boxes fail.
 
 ### Documentation
 
