@@ -28,6 +28,7 @@ import (
 	"github.com/footprintai/containarium/internal/limitio"
 	metricsPackage "github.com/footprintai/containarium/internal/metrics"
 	"github.com/footprintai/containarium/internal/metrics/cloudexport"
+	"github.com/footprintai/containarium/pkg/core/box"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -1170,6 +1171,8 @@ func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.Container
 			state = "Running"
 		case "CONTAINER_STATE_STOPPED":
 			state = "Stopped"
+		case "CONTAINER_STATE_CREATING":
+			state = "Creating"
 		case "CONTAINER_STATE_PROVISIONING":
 			state = "Provisioning"
 		}
@@ -1181,7 +1184,9 @@ func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.Container
 		createdAt, _ := c.CreatedAt.Int64() // 0, "not known", when absent
 		earliest, latest := clock.created(createdAt)
 		relayedFrom := ""
-		if createdAt == relayedCreatedAt {
+		// A Kubernetes daemon lists its own boxes that way too, as on "k8s"
+		// (#4874); a relayed box has the relaying daemon's name for its peer.
+		if createdAt == relayedCreatedAt && c.BackendID != string(box.KindK8s) {
 			relayedFrom = c.BackendID
 		}
 

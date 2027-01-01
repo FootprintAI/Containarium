@@ -30,6 +30,7 @@ func TestParseState(t *testing.T) {
 		"Running":      pb.ContainerState_CONTAINER_STATE_RUNNING,
 		"Stopped":      pb.ContainerState_CONTAINER_STATE_STOPPED,
 		"Frozen":       pb.ContainerState_CONTAINER_STATE_FROZEN,
+		"Creating":     pb.ContainerState_CONTAINER_STATE_CREATING,
 		"Provisioning": pb.ContainerState_CONTAINER_STATE_PROVISIONING,
 		"":             pb.ContainerState_CONTAINER_STATE_UNSPECIFIED,
 		"weird":        pb.ContainerState_CONTAINER_STATE_UNSPECIFIED,
