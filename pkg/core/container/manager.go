@@ -463,10 +463,13 @@ func (m *Manager) Create(opts CreateOptions) (*incus.ContainerInfo, error) {
 	// Whether the account was already there decides, on a failed create,
 	// whether it is ours to remove (#2850). Read before the goroutine starts so
 	// the answer cannot be "yes" only because the goroutine got there first.
+	// And after the busy check: an account whose removal ends in between is
+	// gone, and the one made below is ours.
+	accountBusy := m.hostAccountBusy != nil && m.hostAccountBusy(opts.Username)
 	accountPreexisted := userExistsFn(opts.Username)
 
 	var jumpAccountDone chan error
-	if m.hostAccountBusy != nil && m.hostAccountBusy(opts.Username) {
+	if accountBusy {
 		// The account there is the old box's: not this create's to use, and
 		// not its to remove if it fails.
 		accountPreexisted = true

@@ -85,3 +85,24 @@ func TestCreate_LeavesAHostAccountBeingRemovedAlone(t *testing.T) {
 		}
 	}
 }
+
+// The removal ends just after the create asked about it. The account the create
+// then makes is its own, so it goes with a create that fails.
+func TestCreate_AnAccountWhoseRemovalJustEndedIsNotKept(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	prevExists, prevDelete := userExistsFn, deleteJumpServerAccountFn
+	t.Cleanup(func() { userExistsFn, deleteJumpServerAccountFn = prevExists, prevDelete })
+	exists, removed := true, 0
+	userExistsFn = func(string) bool { return exists }
+	deleteJumpServerAccountFn = func(string, bool) error { removed++; return nil }
+	stubEnsureJumpAccount(t, func(string) error { return errors.New("useradd exploded") })
+
+	m := NewWithBackend(&stagesBackend{})
+	m.SetHostAccountBusy(func(string) bool { exists = false; return false })
+	if _, err := m.Create(stagesOpts()); err == nil {
+		t.Fatal("Create succeeded despite a failed jump account")
+	}
+	if removed != 1 {
+		t.Errorf("the failed create removed its account %d times, want once", removed)
+	}
+}

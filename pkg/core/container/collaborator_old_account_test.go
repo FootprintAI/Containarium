@@ -21,15 +21,15 @@ func TestRemoveOldAccount(t *testing.T) {
 		"the old grant":                       {grantedAt: gone.Add(-time.Hour), removed: true},
 		"granted again for a new box":         {grantedAt: gone.Add(time.Second)},
 		"revoked since":                       {rowErr: collaborator.ErrNotFound},
-		"the grant cannot be read":            {rowErr: errors.New("db down"), failed: true},
+		"the grant cannot be read":            {rowErr: errors.New("db down"), removed: true},
 		"an add or remove has the account":    {lockErr: collaborator.ErrAccountBusy, failed: true},
 		"no lock, but no other caller has it": {grantedAt: gone.Add(-time.Hour), lockErr: errors.New("no slot"), removed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			held, removed := false, false
+			held, removed, unlocked := false, false, false
 			prev := deleteJumpServerAccountFn
 			t.Cleanup(func() { deleteJumpServerAccountFn = prev })
-			deleteJumpServerAccountFn = func(string, bool) error { removed = held; return nil }
+			deleteJumpServerAccountFn = func(string, bool) error { removed, unlocked = true, !held; return nil }
 			cm := &CollaboratorManager{
 				lockAccount: func(context.Context, string, string) (func(), error) {
 					if errors.Is(tc.lockErr, collaborator.ErrAccountBusy) {
@@ -47,7 +47,10 @@ func TestRemoveOldAccount(t *testing.T) {
 			}
 			err := cm.removeOldAccount(&collaborator.Collaborator{ContainerName: "a-container", CollaboratorUsername: "bob", AccountName: "a-container-bob"}, gone)
 			if removed != tc.removed || (err != nil) != tc.failed {
-				t.Errorf("removed under the lock = %v, err = %v; want removed %v, an error %v", removed, err, tc.removed, tc.failed)
+				t.Errorf("removed = %v, err = %v; want removed %v, an error %v", removed, err, tc.removed, tc.failed)
+			}
+			if unlocked {
+				t.Error("the account was removed without the lock")
 			}
 			if held {
 				t.Error("the lock is still held")

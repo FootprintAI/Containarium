@@ -715,8 +715,9 @@ func (cm *CollaboratorManager) RemoveCollaboratorsAddedUntil(ownerUsername strin
 
 // removeOldAccount removes the host account of a deleted box's collaborator. The
 // grant may have been removed and made again for a new box since it was listed,
-// so it is read again under the lock that adds and removes hold. If that cannot
-// tell, the account stays: without its grant it opens no box.
+// so it is read again under the lock that adds and removes hold. If the read
+// fails, the account goes: a collaborator of a new box then has to be added
+// again, whereas an account left behind would keep its old key.
 func (cm *CollaboratorManager) removeOldAccount(c *collaborator.Collaborator, until time.Time) error {
 	unlock, err := cm.lockForRemove(c.ContainerName, c.CollaboratorUsername)
 	if unlock != nil {
@@ -730,12 +731,10 @@ func (cm *CollaboratorManager) removeOldAccount(c *collaborator.Collaborator, un
 		getRow = cm.store.Get
 	}
 	cur, err := getRow(context.Background(), c.ContainerName, c.CollaboratorUsername)
-	switch {
-	case errors.Is(err, collaborator.ErrNotFound):
+	if errors.Is(err, collaborator.ErrNotFound) {
 		return nil // removed since, with its account
-	case err != nil:
-		return fmt.Errorf("look up the grant: %w", err)
-	case cur.CreatedAt.After(until):
+	}
+	if err == nil && cur.CreatedAt.After(until) {
 		return nil
 	}
 	return deleteJumpServerAccountFn(c.AccountName, true)
