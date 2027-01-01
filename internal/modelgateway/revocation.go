@@ -38,9 +38,12 @@ type RevocationChecker interface {
 // cannot stall the model path. Mirrors auth.TokenManager.ValidateToken.
 const revocationLookupTimeout = 500 * time.Millisecond
 
-// isRevoked reports whether this token has been killed.
+// isRevoked reports whether this token has been killed. unknown is true only
+// with Config.RevocationFailClosed, when the check could not be made: the
+// lookup failed, there is no store, or the token has no jti to look up. The
+// caller refuses such a call.
 //
-// Fails OPEN — on a lookup error the call is allowed, with a warning. That
+// By default it fails OPEN — on a lookup error the call is allowed, with a warning. That
 // matches the platform JWT path and is the right trade for a kill-switch
 // rather than a primary gate.
 //
@@ -54,20 +57,29 @@ const revocationLookupTimeout = 500 * time.Millisecond
 //
 // An empty jti short-circuits without a lookup: tokens minted before jti
 // existed carry none, and asking the store about "" is a pointless round trip.
-func (g *Gateway) isRevoked(ctx context.Context, jti string) bool {
+func (g *Gateway) isRevoked(ctx context.Context, jti string) (revoked, unknown bool) {
 	if g.cfg.Revocations == nil || jti == "" {
-		return false
+		return false, g.cfg.RevocationFailClosed
 	}
 	ctx, cancel := context.WithTimeout(ctx, revocationLookupTimeout)
 	defer cancel()
 
 	revoked, err := g.cfg.Revocations.IsRevoked(ctx, jti)
 	if err != nil {
+		if g.cfg.RevocationFailClosed {
+			log.Printf("model-gateway: revocation lookup failed for jti=%s: %v (refusing the call: fail-closed is on)", jti, err)
+			return false, true
+		}
 		log.Printf("model-gateway: revocation lookup failed for jti=%s: %v (allowing; the revocation list is a kill-switch, not the primary gate)", jti, err)
-		return false
+		return false, false
 	}
-	return revoked
+	return revoked, false
 }
+
+// revocationUnknownMessage is the body of the 503 a call gets when
+// RevocationFailClosed is on and the check could not be made. It names no
+// store and carries no error text, since a box reads it.
+const revocationUnknownMessage = "the gateway cannot check right now whether this token was revoked; try again later"
 
 // MemRevocations is a mutex-guarded in-memory RevocationChecker for a
 // standalone gateway with no Postgres store behind it (see cmd/model-gateway
