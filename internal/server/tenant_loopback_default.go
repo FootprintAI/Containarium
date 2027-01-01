@@ -6,23 +6,59 @@ import (
 	"runtime"
 
 	"github.com/footprintai/containarium/internal/hostharden"
+	"github.com/footprintai/containarium/pkg/core/box"
 )
 
-// applyTenantLoopbackDefault applies the default-on tenant loopback and
-// metadata block. It is best-effort: a failure is logged, never fatal. A
-// daemon that is not root on Linux has no tenant accounts to manage.
-func applyTenantLoopbackDefault() {
-	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
-		return
+// tenantBlockStart is what the startup decision reads and calls, so tests can
+// run it without root and without touching the host's firewall.
+type tenantBlockStart struct {
+	goos       string
+	euid       int
+	executable func() (string, error)
+	apply      func(bin string) (hostharden.DefaultBlockResult, error)
+}
+
+func hostTenantBlockStart() tenantBlockStart {
+	return tenantBlockStart{
+		goos:       runtime.GOOS,
+		euid:       os.Geteuid(),
+		executable: os.Executable,
+		apply:      hostharden.ApplyTenantLoopbackDefault,
 	}
-	bin, err := os.Executable()
+}
+
+// startTenantLoopbackDefault applies the default-on tenant loopback and
+// metadata block in the background. It does nothing on the Kubernetes backend,
+// which has no host accounts for tenants, or when the daemon is not root on
+// Linux. The returned channel closes when the work is finished.
+func (ds *DualServer) startTenantLoopbackDefault(h tenantBlockStart) <-chan struct{} {
+	done := make(chan struct{})
+	if h.goos != "linux" || h.euid != 0 ||
+		ds.containerServer == nil || ds.containerServer.boxes().Kind() == box.KindK8s {
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		h.applyAndLog()
+	}()
+	return done
+}
+
+// applyAndLog is best-effort: a failure is logged, never fatal.
+func (h tenantBlockStart) applyAndLog() {
+	bin, err := h.executable()
 	if err != nil {
 		log.Printf("[tenant-block] WARNING: not applied: resolve this binary's path: %v", err)
 		return
 	}
-	res, err := hostharden.ApplyTenantLoopbackDefault(bin)
+	res, err := h.apply(bin)
 	if res.OptedOut {
-		log.Printf("[tenant-block] disabled on this host (%s)", hostharden.TenantLoopbackOptOutPath)
+		if err != nil {
+			log.Printf("[tenant-block] WARNING: this host has opted out (%s), but removing the block failed: %v", hostharden.TenantLoopbackOptOutPath, err)
+			return
+		}
+		log.Printf("[tenant-block] not applied: this host has opted out (%s). Rules that were in place before that file was created stay until `hostharden block-tenant-loopback --disable` or a reboot", hostharden.TenantLoopbackOptOutPath)
 		return
 	}
 	for _, d := range res.Details {

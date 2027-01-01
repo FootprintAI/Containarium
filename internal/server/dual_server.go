@@ -3630,9 +3630,7 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 	// address over SSH forwarding, unless the host opted out. Not on the
 	// Kubernetes backend, which has no host accounts for tenants. Runs beside
 	// startup: a held account lock must not delay serving.
-	if ds.containerServer != nil && ds.containerServer.boxes().Kind() != box.KindK8s {
-		go applyTenantLoopbackDefault()
-	}
+	ds.startTenantLoopbackDefault(hostTenantBlockStart())
 	// Register this primary with the sentinel (no-op if --public-hostname is unset).
 	runPrimaryRegistration(ctx, PrimaryRegisterConfig{
 		SentinelURL:       ds.config.SentinelURL,

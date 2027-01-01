@@ -60,6 +60,45 @@ func TestTenantDefault_AppliesAndInstallsUnit(t *testing.T) {
 	}
 }
 
+// A unit left by an earlier version, or one that is not enabled, is replaced.
+func TestTenantDefault_StaleUnitIsRewritten(t *testing.T) {
+	for name, tc := range map[string]struct {
+		unit     string
+		disabled bool
+	}{
+		"other binary path": {unit: tenantLoopbackUnit("/old/containariumd")},
+		"edited content":    {unit: tenantLoopbackUnit("/bin/x") + "# edited\n"},
+		"not enabled":       {unit: tenantLoopbackUnit("/bin/x"), disabled: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, cmds, _ := testDefault(t)
+			if err := os.WriteFile(d.unitPath, []byte(tc.unit), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if inner := d.run; tc.disabled {
+				d.run = func(name string, args ...string) ([]byte, error) {
+					if name == "systemctl" && args[0] == "is-enabled" {
+						return nil, exitErr(1)
+					}
+					return inner(name, args...)
+				}
+			}
+			if _, err := d.apply("/bin/x"); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(d.unitPath); err != nil || string(got) != tenantLoopbackUnit("/bin/x") {
+				t.Fatalf("unit not rewritten (err %v):\n%s", err, got)
+			}
+			joined := strings.Join(*cmds, "\n")
+			for _, want := range []string{"systemctl daemon-reload", "systemctl enable --now " + tenantLoopbackUnitName} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("missing %q in %v", want, *cmds)
+				}
+			}
+		})
+	}
+}
+
 func TestTenantDefault_OptedOutDoesNothing(t *testing.T) {
 	d, cmds, blocks := testDefault(t)
 	if err := os.MkdirAll(filepath.Dir(d.optOutPath), 0o755); err != nil {

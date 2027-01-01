@@ -47,6 +47,26 @@ itself runs this command WITHOUT --persist.`,
 	RunE: runHostHardenBlockMetadata,
 }
 
+// tenantBlock is what block-tenant-loopback does to the host. Tests replace it,
+// so they need neither root nor a firewall.
+var tenantBlock = tenantBlockOps{
+	disable:        hostharden.DisableTenantLoopbackBlock,
+	enable:         hostharden.EnableTenantLoopbackBlock,
+	optedOut:       hostharden.TenantLoopbackOptedOut,
+	block:          hostharden.BlockTenantLoopback,
+	installUnit:    hostharden.InstallTenantLoopbackUnit,
+	undoIfOptedOut: hostharden.UndoTenantLoopbackBlockIfOptedOut,
+}
+
+type tenantBlockOps struct {
+	disable        func() error
+	enable         func() error
+	optedOut       func() (bool, error)
+	block          func(xtWait int) (hostharden.BlockResult, error)
+	installUnit    func(bin string) error
+	undoIfOptedOut func() (bool, error)
+}
+
 var hostHardenBlockTenantLoopbackCmd = &cobra.Command{
 	Use:   "block-tenant-loopback",
 	Short: "Reject connections a tenant account opens to the host's loopback or the cloud metadata address (SSH port forwarding)",
@@ -81,18 +101,18 @@ rule is in place.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if hostHardenDisable {
-			if err := hostharden.DisableTenantLoopbackBlock(); err != nil {
+			if err := tenantBlock.disable(); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "✓ tenant loopback and metadata block disabled on this host (%s)\n", hostharden.TenantLoopbackOptOutPath)
 			return nil
 		}
 		if hostHardenEnable {
-			if err := hostharden.EnableTenantLoopbackBlock(); err != nil {
+			if err := tenantBlock.enable(); err != nil {
 				return err
 			}
 		}
-		optedOut, err := hostharden.TenantLoopbackOptedOut()
+		optedOut, err := tenantBlock.optedOut()
 		if err != nil {
 			return err
 		}
@@ -100,17 +120,17 @@ rule is in place.`,
 			fmt.Fprintf(cmd.OutOrStdout(), "note: this host has opted out (%s); nothing changed. Use --enable to turn the block back on.\n", hostharden.TenantLoopbackOptOutPath)
 			return nil
 		}
-		block := func() (hostharden.BlockResult, error) { return hostharden.BlockTenantLoopback(hostHardenXtablesWait) }
+		block := func() (hostharden.BlockResult, error) { return tenantBlock.block(hostHardenXtablesWait) }
 		// --enable restores the default, which includes the boot unit.
 		err = runBlockTenantLoopback(cmd.OutOrStdout(), hostHardenPersist || hostHardenEnable, block, func() error {
 			bin, err := os.Executable()
 			if err != nil {
 				return fmt.Errorf("resolve this binary's path for the boot unit: %w", err)
 			}
-			return hostharden.InstallTenantLoopbackUnit(bin)
+			return tenantBlock.installUnit(bin)
 		})
-		undone, uerr := hostharden.UndoTenantLoopbackBlockIfOptedOut()
-		if undone {
+		undone, uerr := tenantBlock.undoIfOptedOut()
+		if undone && uerr == nil {
 			fmt.Fprintln(cmd.OutOrStdout(), "note: the host was opted out while the block was being applied; removed it again.")
 		}
 		return errors.Join(err, uerr)

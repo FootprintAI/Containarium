@@ -383,6 +383,36 @@ containarium backends versions --server http://<host>:8080
 [deploy-binary.sh](../scripts/deploy-binary.sh) does. The release assets are
 listed in [RELEASE-PROCESS.md](RELEASE-PROCESS.md#what-a-tag-push-actually-publishes).
 
+**Tenant loopback block.** A release that blocks tenant connections to the
+host's loopback and metadata address by default (#4828) leaves the firewall
+rules and the boot unit behind when you roll the binary back. An earlier release
+does not read the opt-out file and has no `--disable`, so its boot unit applies
+the rules again at every boot. If you do not want the block after the rollback,
+run this **before** it:
+
+```bash
+sudo containarium hostharden block-tenant-loopback --disable
+```
+
+After the rollback, or after an automatic one, remove the boot unit and the
+rules by hand. A rule or unit that is not there gives an error you can ignore:
+
+```bash
+sudo systemctl disable containarium-tenant-loopback-block.service
+sudo rm /etc/systemd/system/containarium-tenant-loopback-block.service
+sudo systemctl daemon-reload
+match='-p tcp --syn -m owner --gid-owner containarium-tenants --suppl-groups -j REJECT --reject-with tcp-reset'
+sudo iptables -w 5 -D OUTPUT -o lo $match
+sudo iptables -w 5 -D OUTPUT -d 169.254.169.254 $match
+sudo ip6tables -w 5 -D OUTPUT -o lo $match
+sudo ip6tables -w 5 -D OUTPUT -d fd00:ec2::254 $match
+sudo ip6tables -w 5 -D OUTPUT -d fd20:ce::254 $match
+```
+
+The opt-out file stays after `--disable`, so the next upgrade leaves the block
+off; `--enable` turns it on again. Details are in
+[SSH-JUMP-SERVER-SETUP.md](SSH-JUMP-SERVER-SETUP.md#7-blocking-tenant-connections-to-the-host-loopback-and-the-cloud-metadata-address-on-by-default).
+
 **Tenant storage.** This discards everything written since the snapshot.
 The container is left stopped.
 
