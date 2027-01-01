@@ -405,7 +405,10 @@ sudo containarium hostharden block-tenant-loopback --enable
 
 `--disable` writes `/etc/containarium/tenant-loopback-block.disabled`, removes
 the rules and the boot unit, and leaves tenant accounts in their group. While
-the file exists neither the daemon nor this command applies the block. To opt
+the file exists neither the daemon nor this command applies the block. If the
+`containarium-tenants` group was deleted, the rules can no longer be told from
+another group's: `--disable` then leaves them in place, lists them and exits
+non-zero, and you remove the right ones by hand. To opt
 out **before** upgrading to a release with this default, create the file first:
 
 ```bash
