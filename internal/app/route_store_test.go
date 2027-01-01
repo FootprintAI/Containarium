@@ -400,3 +400,43 @@ func TestRouteStore_DeleteWrittenUntilKeepsALaterSave(t *testing.T) {
 		t.Errorf("after its removal: err = %v, want ErrRouteNotFound", err)
 	}
 }
+
+// What was saved first is told by the instant, whatever time zone the daemon is
+// in or was in then; a route saved by a version without that column is old.
+func TestRouteStore_DeleteWrittenUntilInAnotherTimeZone(t *testing.T) {
+	prev := time.Local
+	t.Cleanup(func() { time.Local = prev })
+	ctx := context.Background()
+	store, suffix := newRouteStoreForTest(t)
+	domain := "zone-" + suffix + ".example.com"
+	t.Cleanup(func() { _ = store.Delete(context.Background(), domain) })
+	for name, hours := range map[string][2]int{"moved back": {8, 0}, "moved on": {0, 8}} {
+		savedIn, deletedIn := time.FixedZone("saved", hours[0]*3600), time.FixedZone("deleted", hours[1]*3600)
+		save := func() {
+			t.Helper()
+			time.Local = savedIn
+			if err := store.Save(ctx, &RouteRecord{Subdomain: "zone-" + suffix, FullDomain: domain, TargetIP: "10.0.0.10",
+				TargetPort: 8080, ContainerName: "alice-container", Active: true}); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			time.Local = deletedIn
+		}
+		gone := time.Now()
+		time.Sleep(time.Millisecond) // the column keeps microseconds
+		save()
+		if err := store.DeleteWrittenUntil(ctx, domain, gone.In(deletedIn)); !errors.Is(err, ErrRouteNotFound) {
+			t.Errorf("%s: a route saved since: err = %v, want ErrRouteNotFound", name, err)
+		}
+		save()
+		if err := store.DeleteWrittenUntil(ctx, domain, time.Now()); err != nil {
+			t.Errorf("%s: a route saved before: %v", name, err)
+		}
+		save()
+		if _, err := store.pool.Exec(ctx, "UPDATE routes SET saved_at = NULL WHERE full_domain = $1", domain); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.DeleteWrittenUntil(ctx, domain, gone); err != nil {
+			t.Errorf("%s: a route saved by an older version: %v", name, err)
+		}
+	}
+}

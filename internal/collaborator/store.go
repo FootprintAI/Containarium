@@ -324,16 +324,6 @@ func (s *Store) RemoveByContainer(ctx context.Context, containerName string) (in
 	return result.RowsAffected(), nil
 }
 
-// RemoveByContainerUntil is RemoveByContainer for the grants added at until or
-// before; later ones are a new box's of the same name (#4924).
-func (s *Store) RemoveByContainerUntil(ctx context.Context, containerName string, until time.Time) (int64, error) {
-	result, err := s.pool.Exec(ctx, "DELETE FROM collaborators WHERE container_name = $1 AND created_at <= $2", containerName, until)
-	if err != nil {
-		return 0, fmt.Errorf("failed to remove collaborators by container: %w", err)
-	}
-	return result.RowsAffected(), nil
-}
-
 // Count returns the number of collaborators for a container
 func (s *Store) Count(ctx context.Context, containerName string) (int32, error) {
 	query := "SELECT COUNT(*) FROM collaborators WHERE container_name = $1"

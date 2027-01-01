@@ -6,10 +6,14 @@ import (
 	"context"
 	"os"
 	"testing"
-	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/footprintai/containarium/internal/auth"
 	"github.com/footprintai/containarium/internal/collaborator"
 	"github.com/footprintai/containarium/pkg/core/container"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 // realGrantStore opens the collaborator store on CONTAINARIUM_TEST_DSN with
@@ -105,23 +109,53 @@ func TestDeleteContainer_PendingStoreReplaysRowRemovalInPostgres(t *testing.T) {
 	wantNoInheritedGrants(t, cm, st)
 }
 
-// A cleanup that runs late removes the deleted box's grants, and not one made
-// since for a new box of the same name (#4924).
-func TestRemoveCollaboratorGrants_KeepsALaterGrantInPostgres(t *testing.T) {
+// A new box of the same name can exist while the old one is still cleaned up.
+// The old box's collaborators are none of its, and it gets its own once they
+// are removed (#4924).
+func TestDeleteContainer_ANewBoxHasNoneOfTheOldCollaborators(t *testing.T) {
 	st := realGrantStore(t)
-	s := newFailedCreateHost(t, true).s
+	h := newFailedCreateHost(t, true)
+	h.instances[aliceBox] = true
+	s := h.s
 	s.SetCollaboratorManager(container.NewCollaboratorManager(s.GetManager(), st))
-	gone := time.Now()
-	time.Sleep(time.Millisecond) // the column keeps microseconds
 	grantBob(t, st)
-
-	s.removeCollaboratorGrants("alice", gone)
-	rows, err := st.List(context.Background(), aliceBox)
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("grants after the late cleanup: %d (%v), want the new box's", len(rows), err)
+	bob := auth.ContextWithTestSubject(context.Background(), "bob")
+	if err := s.authorizeBoxMember(bob, "alice"); err != nil {
+		t.Fatalf("before the delete: %v", err)
 	}
-	s.removeCollaboratorGrants("alice", time.Now())
-	if rows, err = st.List(context.Background(), aliceBox); err != nil || len(rows) != 0 {
-		t.Errorf("grants after the next: %d (%v), want none", len(rows), err)
+
+	prev := deleteJumpServerAccount
+	removing, remove := make(chan struct{}), make(chan struct{})
+	deleteJumpServerAccount = func(string, bool) error { close(removing); <-remove; return nil }
+	t.Cleanup(func() { deleteJumpServerAccount = prev })
+	done := make(chan error, 1)
+	go func() { done <- deleteAlice(s) }()
+	<-removing
+	if err := s.authorizeBoxMember(bob, "alice"); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("an old collaborator while the cleanup runs: %v, want PermissionDenied", err)
+	}
+	close(remove)
+	if err := <-done; err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	wantNoInheritedGrants(t, s.loadCollaboratorManager(), st)
+	grantBob(t, st)
+	if err := s.authorizeBoxMember(bob, "alice"); err != nil {
+		t.Errorf("the new box's own collaborator after the cleanup: %v", err)
+	}
+}
+
+// An add meanwhile asks the caller to try again.
+func TestAddCollaborator_WaitsForTheOldOnesRemoval(t *testing.T) {
+	st := realGrantStore(t)
+	h := newFailedCreateHost(t, true)
+	h.instances[aliceBox] = true
+	h.s.SetCollaboratorManager(container.NewCollaboratorManager(h.s.GetManager(), st))
+	end := h.s.grantRemovals.begin("alice")
+	defer end()
+	_, err := h.s.AddCollaborator(adminCtx(), &pb.AddCollaboratorRequest{
+		OwnerUsername: "alice", CollaboratorUsername: "bob", SshPublicKeys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f bob"}})
+	if status.Code(err) != codes.Unavailable {
+		t.Errorf("add = %v, want Unavailable", err)
 	}
 }

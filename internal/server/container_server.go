@@ -140,7 +140,10 @@ func (p *PendingCreation) endedByDelete() bool {
 // ContainerServer implements the gRPC ContainerService
 type ContainerServer struct {
 	// accountRemovals are the host accounts of deleted boxes being removed.
-	accountRemovals   accountRemovals
+	accountRemovals accountRemovals
+	// grantRemovals are the same for the boxes' collaborators: until one has
+	// ended the owner's grants count for nothing and none is added.
+	grantRemovals     accountRemovals
 	nativeTenantReady func() bool
 	// boxStarted, when set, runs after StartContainer starts a box (#3762).
 	boxStarted func(username string)
@@ -189,9 +192,9 @@ type ContainerServer struct {
 	// collabSkipped remembers owners whose box was deleted while the
 	// collaborator store was pending; their grants are removed when it
 	// installs (#4565). removeGrantsFn is a test seam; nil means
-	// cm.RemoveCollaboratorsAddedUntil.
+	// cm.RemoveAllCollaborators.
 	collabSkipped  collabSkippedDeletes
-	removeGrantsFn func(cm *container.CollaboratorManager, owner string, until time.Time) error
+	removeGrantsFn func(cm *container.CollaboratorManager, owner string) error
 	// sshKeys is the ssh_keys registry the key write paths record into
 	// (#2517, ssh_key_registry.go), read through loadSSHKeyRegistry. Nil
 	// when the daemon has no Postgres; installed late after a degraded
@@ -2042,7 +2045,7 @@ func (s *ContainerServer) cleanUpAfterDelete(ctx context.Context, gone *goneBox)
 	// still points at a deleted upstream IP) and Caddy keeps trying to
 	// ACME-renew an orphaned cert. The collaborators' grants go beside the
 	// routes: a new box must not be open to them because a route hangs.
-	gone.accountGone = func() { s.removeCollaboratorGrants(gone.username, gone.at) }
+	gone.accountGone = func() { s.removeCollaboratorGrants(gone.username, gone.grantsRemoved) }
 	s.cascadeGoneBox(ctx, gone)
 
 	// Drop the box's pipe from the sentinel's routing table now rather than
@@ -2609,7 +2612,6 @@ func (s *ContainerServer) uncancelPendingCreation(username string, cancelled boo
 	defer s.pendingMu.Unlock()
 	if pending, exists := s.pendingCreations[username]; exists && !pending.cancelKept && !pending.boxDeleted {
 		pending.Cancelled = false
-		pending.lateCancel = false
 	}
 }
 
@@ -2634,7 +2636,9 @@ func (s *ContainerServer) uncancelPendingCreation(username string, cancelled boo
 // left in place — it's harmless after step 2 (no renewal attempts) and
 // avoids a "force" mode that the caller probably doesn't want.
 func (s *ContainerServer) cascadeContainerCleanup(ctx context.Context, containerName, username string) {
-	s.cascadeGoneBox(ctx, s.boxGone(containerName, username))
+	gone := s.boxGone(containerName, username)
+	gone.grantsRemoved() // a box that moved away keeps its grants
+	s.cascadeGoneBox(ctx, gone)
 }
 
 // goneBox is a box that this daemon has deleted and still has to clean up after.
@@ -2644,13 +2648,18 @@ type goneBox struct {
 	at                      time.Time
 	accountRemoved          func() // call once its host account is removed
 	accountGone             func() // if set, runs after that, beside the stores
+	grantsRemoved           func() // call once its collaborators are removed
 }
 
 // boxGone records that the box is deleted. Call it before anything that waits
 // for the delete goes on: until the cleanup has removed the box's host account,
-// a new box of the user does not get one.
+// a new box of the user does not get one, and until it has removed the box's
+// collaborators a new box has none and gets none.
 func (s *ContainerServer) boxGone(containerName, username string) *goneBox {
-	return &goneBox{containerName: containerName, username: username, at: time.Now(), accountRemoved: s.accountRemovals.begin(username)}
+	return &goneBox{
+		containerName: containerName, username: username, at: time.Now(),
+		accountRemoved: s.accountRemovals.begin(username), grantsRemoved: s.grantRemovals.begin(username),
+	}
 }
 
 // cascadeGoneBox is cascadeContainerCleanup for a box recorded before. The host
@@ -2724,7 +2733,14 @@ func (s *ContainerServer) cascadeGoneBox(ctx context.Context, gone *goneBox) {
 // window loses the list.
 type collabSkippedDeletes struct {
 	mu    sync.Mutex
-	boxes []skippedBox
+	boxes []skippedGrants
+}
+
+// skippedGrants is an owner whose deleted box still has its grants; removed is
+// called once they are gone.
+type skippedGrants struct {
+	owner   string
+	removed func()
 }
 
 // removeCollaboratorGrants drops every collaborator grant on a deleted box,
@@ -2734,32 +2750,35 @@ type collabSkippedDeletes struct {
 // owner for the install to replay. Best-effort like the rest of the cascade;
 // a failure is logged with what to clean up by hand.
 //
-// Not serialized with a create: grants made after at, when the box was gone,
-// are a new box's and stay (#4924).
-func (s *ContainerServer) removeCollaboratorGrants(owner string, at time.Time) {
+// A new box of that name may exist by now. It has no grants of its own yet:
+// this daemon adds none until removed is called, which is when the removal has
+// ended, by the replay if it is left to that (#4924).
+func (s *ContainerServer) removeCollaboratorGrants(owner string, removed func()) {
 	s.collabSkipped.mu.Lock()
 	cm := s.loadCollaboratorManager()
 	if cm == nil {
 		if s.collaboratorsPending.Load() {
-			s.collabSkipped.boxes = append(s.collabSkipped.boxes, skippedBox{name: owner, at: at})
+			s.collabSkipped.boxes = append(s.collabSkipped.boxes, skippedGrants{owner: owner, removed: removed})
 			log.Printf("[delete-cascade] collaborator store not installed yet; collaborator grants for %q are removed when it installs", owner)
 		} else {
 			log.Printf("[delete-cascade] no collaborator store on this daemon; no collaborator grants to remove for %q", owner)
+			removed()
 		}
 		s.collabSkipped.mu.Unlock()
 		return
 	}
 	s.collabSkipped.mu.Unlock()
-	s.dropCollaboratorGrants(cm, owner, at, "[delete-cascade]")
+	defer removed()
+	s.dropCollaboratorGrants(cm, owner, "[delete-cascade]")
 }
 
-// dropCollaboratorGrants removes owner's box's grants made until at through cm.
-func (s *ContainerServer) dropCollaboratorGrants(cm *container.CollaboratorManager, owner string, at time.Time, tag string) {
+// dropCollaboratorGrants removes owner's box's grants through cm.
+func (s *ContainerServer) dropCollaboratorGrants(cm *container.CollaboratorManager, owner, tag string) {
 	remove := s.removeGrantsFn
 	if remove == nil {
-		remove = (*container.CollaboratorManager).RemoveCollaboratorsAddedUntil
+		remove = (*container.CollaboratorManager).RemoveAllCollaborators
 	}
-	if err := remove(cm, owner, at); err != nil {
+	if err := remove(cm, owner); err != nil {
 		log.Printf("Warning: %s remove collaborator grants for %q failed: %v (rows for box %q remain; remove them with `containarium collaborator remove` before a box of that name is created again)", tag, owner, err, owner+"-container")
 		return
 	}
@@ -6353,15 +6372,19 @@ func (s *ContainerServer) SetPassthroughCleanupDep(store network.PassthroughStor
 // collaborator operations, then removes the grants of every box deleted while
 // it was pending (removeCollaboratorGrants).
 func (s *ContainerServer) SetCollaboratorManager(cm *container.CollaboratorManager) {
+	if cm != nil {
+		cm.SetOldGrants(s.grantRemovals.busy)
+	}
 	s.collabSkipped.mu.Lock()
 	s.collaboratorManager.Store(cm)
-	var skipped []skippedBox
+	var skipped []skippedGrants
 	if cm != nil {
 		skipped, s.collabSkipped.boxes = s.collabSkipped.boxes, nil
 	}
 	s.collabSkipped.mu.Unlock()
 	for _, b := range skipped {
-		s.dropCollaboratorGrants(cm, b.name, b.at, "[collaborator-replay]")
+		s.dropCollaboratorGrants(cm, b.owner, "[collaborator-replay]")
+		b.removed()
 	}
 }
 
@@ -6479,6 +6502,9 @@ func (s *ContainerServer) AddCollaborator(ctx context.Context, req *pb.AddCollab
 
 	collab, err := collabMgr.AddCollaborator(req.OwnerUsername, req.CollaboratorUsername, sshKeys, req.GrantSudo, req.GrantContainerRuntime)
 	if err != nil {
+		if errors.Is(err, container.ErrOldGrants) {
+			return nil, status.Errorf(codes.Unavailable, "failed to add collaborator: %v", err)
+		}
 		return nil, fmt.Errorf("failed to add collaborator: %w", err)
 	}
 	s.registerCollaboratorKeys(ctx, collab.AccountName, sshKeys)

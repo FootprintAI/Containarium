@@ -441,3 +441,40 @@ func TestPassthroughStore_DeleteWrittenUntilKeepsALaterSave(t *testing.T) {
 		t.Errorf("after its removal: err = %v, want ErrPassthroughNotFound", err)
 	}
 }
+
+// What was saved first is told by the instant, whatever time zone the daemon is
+// in or was in then; a route saved by a version without that column is old.
+func TestPassthroughStore_DeleteWrittenUntilInAnotherTimeZone(t *testing.T) {
+	prev := time.Local
+	t.Cleanup(func() { time.Local = prev })
+	ctx := context.Background()
+	store, base := newPassthroughStoreForTest(t)
+	for name, hours := range map[string][2]int{"moved back": {8, 0}, "moved on": {0, 8}} {
+		savedIn, deletedIn := time.FixedZone("saved", hours[0]*3600), time.FixedZone("deleted", hours[1]*3600)
+		save := func() {
+			t.Helper()
+			time.Local = savedIn
+			if err := store.Save(ctx, aRoute(base, "tcp", "10.0.0.10")); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			time.Local = deletedIn
+		}
+		gone := time.Now()
+		time.Sleep(time.Millisecond) // the column keeps microseconds
+		save()
+		if err := store.DeleteWrittenUntil(ctx, base, "tcp", gone.In(deletedIn)); !errors.Is(err, ErrPassthroughNotFound) {
+			t.Errorf("%s: a route saved since: err = %v, want ErrPassthroughNotFound", name, err)
+		}
+		save()
+		if err := store.DeleteWrittenUntil(ctx, base, "tcp", time.Now()); err != nil {
+			t.Errorf("%s: a route saved before: %v", name, err)
+		}
+		save()
+		if _, err := store.(*postgresPassthroughStore).pool.Exec(ctx, "UPDATE passthrough_routes SET saved_at = NULL WHERE external_port = $1", base); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.DeleteWrittenUntil(ctx, base, "tcp", gone); err != nil {
+			t.Errorf("%s: a route saved by an older version: %v", name, err)
+		}
+	}
+}

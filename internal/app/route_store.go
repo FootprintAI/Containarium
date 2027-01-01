@@ -115,6 +115,10 @@ func (s *RouteStore) initSchema(ctx context.Context) error {
 			updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 		);
 
+		-- updated_at has no time zone; this is when the route was saved, as
+		-- an instant, and NULL if a version without the column saved it.
+		ALTER TABLE routes ADD COLUMN IF NOT EXISTS saved_at TIMESTAMPTZ;
+
 		CREATE INDEX IF NOT EXISTS idx_routes_subdomain ON routes(subdomain);
 		CREATE INDEX IF NOT EXISTS idx_routes_active ON routes(active);
 		CREATE INDEX IF NOT EXISTS idx_routes_app_id ON routes(app_id);
@@ -182,8 +186,8 @@ func (s *RouteStore) Save(ctx context.Context, route *RouteRecord) error {
 
 	query := `
 		INSERT INTO routes (subdomain, full_domain, target_ip, target_port, protocol,
-			container_name, app_id, description, active, created_by, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			container_name, app_id, description, active, created_by, created_at, updated_at, saved_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (full_domain) DO UPDATE SET
 			subdomain = EXCLUDED.subdomain,
 			target_ip = EXCLUDED.target_ip,
@@ -194,7 +198,8 @@ func (s *RouteStore) Save(ctx context.Context, route *RouteRecord) error {
 			description = EXCLUDED.description,
 			active = EXCLUDED.active,
 			created_by = COALESCE(NULLIF(routes.created_by, ''), EXCLUDED.created_by),
-			updated_at = EXCLUDED.updated_at
+			updated_at = EXCLUDED.updated_at,
+			saved_at = EXCLUDED.saved_at
 		RETURNING id
 	`
 
@@ -210,6 +215,7 @@ func (s *RouteStore) Save(ctx context.Context, route *RouteRecord) error {
 		route.Active,
 		route.CreatedBy,
 		route.CreatedAt,
+		route.UpdatedAt,
 		route.UpdatedAt,
 	).Scan(&route.ID)
 	if err != nil {
@@ -336,11 +342,11 @@ func (s *RouteStore) Delete(ctx context.Context, fullDomain string) error {
 	return nil
 }
 
-// DeleteWrittenUntil is Delete for a route last written at until or before. A
+// DeleteWrittenUntil is Delete for a route last saved at until or before. A
 // route saved since, for a new box of the same name, stays (ErrRouteNotFound):
 // the database checks it with the delete, however late that runs (#4924).
 func (s *RouteStore) DeleteWrittenUntil(ctx context.Context, fullDomain string, until time.Time) error {
-	result, err := s.pool.Exec(ctx, "DELETE FROM routes WHERE full_domain = $1 AND updated_at <= $2", fullDomain, until)
+	result, err := s.pool.Exec(ctx, "DELETE FROM routes WHERE full_domain = $1 AND (saved_at IS NULL OR saved_at <= $2)", fullDomain, until)
 	if err != nil {
 		return fmt.Errorf("failed to delete route: %w", err)
 	}

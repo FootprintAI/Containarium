@@ -35,7 +35,7 @@ func hangFirstCleanup(t *testing.T, s *ContainerServer) (entered chan struct{}, 
 	entered, hold := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	s.SetCollaboratorManager(&container.CollaboratorManager{})
-	s.removeGrantsFn = func(*container.CollaboratorManager, string, time.Time) error {
+	s.removeGrantsFn = func(*container.CollaboratorManager, string) error {
 		if calls.Add(1) == 1 {
 			close(entered)
 			<-hold
@@ -395,9 +395,12 @@ func lateCleanup(t *testing.T, inList bool) {
 	seedBox(t, ports, aliceBox, 7000)
 	h.s.SetPassthroughCleanupDep(ports)
 	h.s.SetCollaboratorManager(&container.CollaboratorManager{})
-	grantsUntil := make(chan time.Time, 1)
-	h.s.removeGrantsFn = func(_ *container.CollaboratorManager, _ string, until time.Time) error {
-		grantsUntil <- until
+	grants := make(chan struct{})
+	h.s.removeGrantsFn = func(*container.CollaboratorManager, string) error {
+		if !h.s.grantRemovals.busy("alice") {
+			t.Error("collaborators can be added while the old ones are removed")
+		}
+		close(grants)
 		return nil
 	}
 
@@ -430,14 +433,7 @@ func lateCleanup(t *testing.T, inList bool) {
 	close(remove)
 	within(t, made, "the new box's account")
 	// Beside the hanging route store too, so that nobody keeps access by it.
-	select {
-	case until := <-grantsUntil:
-		if until.After(created) || until.Before(old) {
-			t.Errorf("grants removed until %v, want the time the old box was gone", until)
-		}
-	case <-time.After(10 * time.Second):
-		t.Error("the grants' removal waits for the route store")
-	}
+	within(t, grants, "the grants' removal, beside a route store that hangs")
 	close(routes.resume)
 	if err := <-done; err != nil {
 		t.Fatalf("delete: %v", err)
@@ -578,5 +574,64 @@ func TestUseManager_ACreateLeavesAnAccountBeingRemovedAlone(t *testing.T) {
 	end()
 	if s.accountRemovals.busy(user) {
 		t.Error("still busy after the removal")
+	}
+}
+
+// A caller that is gone does not wait on for the old account's removal.
+func TestWaitAccountRemoved_EndsWithItsCaller(t *testing.T) {
+	s := &ContainerServer{}
+	defer s.accountRemovals.begin("alice")()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ended := make(chan struct{})
+	go func() { _ = s.waitAccountRemoved(ctx, "alice"); close(ended) }()
+	within(t, ended, "the wait of a caller that is gone")
+}
+
+// The box was deleted before the collaborator store was there. Until the
+// install has removed the grants, they count for nothing and none is added.
+func TestRemoveCollaboratorGrants_LeftToTheInstallEndsWithIt(t *testing.T) {
+	h, _ := boxToDelete(t)
+	h.s.collaboratorsPending.Store(true)
+	if err := deleteAlice(h.s); err != nil {
+		t.Fatal(err)
+	}
+	if !h.s.grantRemovals.busy("alice") {
+		t.Error("the removal ended before the store was there")
+	}
+	h.s.removeGrantsFn = func(*container.CollaboratorManager, string) error {
+		if !h.s.grantRemovals.busy("alice") {
+			t.Error("the removal ended before the grants were removed")
+		}
+		return nil
+	}
+	h.s.SetCollaboratorManager(&container.CollaboratorManager{})
+	if h.s.grantRemovals.busy("alice") {
+		t.Error("the removal does not end")
+	}
+}
+
+// A box that moves away keeps its grants: nothing holds them back.
+func TestCascadeContainerCleanup_LeavesTheGrants(t *testing.T) {
+	h, g := boxToDelete(t)
+	h.s.SetCollaboratorManager(&container.CollaboratorManager{})
+	h.s.cascadeContainerCleanup(context.Background(), aliceBox, "alice")
+	if h.s.grantRemovals.busy("alice") || len(g.got()) != 0 {
+		t.Error("the grants of a box that moved are treated as a deleted one's")
+	}
+}
+
+// The port store comes after the old box was deleted and a new one has a port.
+func TestInstallPassthroughStore_LeavesTheNewBoxsPort(t *testing.T) {
+	s := newFailedCreateHost(t, false).s
+	s.requirePassthroughStore()
+	ports := &lockedPassthroughStore{inner: newFakePassthroughStore()}
+	seedBox(t, ports, aliceBox, 7000)
+	s.cascadeContainerCleanup(context.Background(), aliceBox, "alice")
+	time.Sleep(time.Millisecond)
+	seedBox(t, ports, aliceBox, 7001)
+	s.SetPassthroughCleanupDep(ports)
+	if hasRow(ports, 7000) || !hasRow(ports, 7001) {
+		t.Errorf("old port kept: %v, new port kept: %v; want only the new one", hasRow(ports, 7000), hasRow(ports, 7001))
 	}
 }

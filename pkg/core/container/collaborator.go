@@ -63,6 +63,25 @@ type CollaboratorManager struct {
 	// lockAccount takes the per-account lock that serialises adds and removes;
 	// nil means the store's lock.
 	lockAccount func(ctx context.Context, containerName, collaboratorUsername string) (unlock func(), err error)
+	// oldGrants, when non-nil, says that the collaborators of an owner's
+	// deleted box are still being removed. See SetOldGrants.
+	oldGrants func(ownerUsername string) bool
+}
+
+// SetOldGrants makes cm treat an owner's collaborators as gone while removing
+// says that those of the owner's deleted box are being removed. Until that has
+// ended no collaborator is added, so every one the removal finds is an old one
+// (#4924). Call it before cm is used.
+func (cm *CollaboratorManager) SetOldGrants(removing func(ownerUsername string) bool) {
+	cm.oldGrants = removing
+}
+
+// ErrOldGrants refuses an add while a deleted box's collaborators are being
+// removed: the add's would go with them.
+var ErrOldGrants = errors.New("the collaborators of the owner's deleted box are still being removed, try again")
+
+func (cm *CollaboratorManager) removingOldGrants(ownerUsername string) bool {
+	return cm.oldGrants != nil && cm.oldGrants(ownerUsername)
 }
 
 // lockForAdd takes the lock on one collaborator account (#4205). Adds and
@@ -173,10 +192,6 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 		return nil, fmt.Errorf("account name %q exceeds Linux 32-character limit (%d chars); use shorter usernames", accountName, len(accountName))
 	}
 
-	// The grant is dated before the box is looked up: if that box is deleted
-	// while this runs, its cleanup takes the grant for an old one (#4924).
-	addedAt := time.Now()
-
 	// Check if container exists and is running
 	info, err := cm.manager.incus.GetContainer(containerName)
 	if err != nil {
@@ -195,6 +210,11 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 	}
 	defer unlock()
 
+	// Asked after the box was found: if that is a new box, the removal for the
+	// old one has begun.
+	if cm.removingOldGrants(ownerUsername) {
+		return nil, ErrOldGrants
+	}
 	if err := cm.checkNoPendingRemoval(containerName, collaboratorUsername); err != nil {
 		return nil, err
 	}
@@ -225,7 +245,7 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 		CollaboratorUsername: collaboratorUsername,
 		AccountName:          accountName,
 		SSHPublicKey:         strings.Join(keys, "\n"),
-		CreatedAt:            addedAt,
+		CreatedAt:            time.Now(),
 		CreatedBy:            ownerUsername,
 		HasSudo:              grantSudo,
 		HasContainerRuntime:  grantContainerRuntime,
@@ -761,6 +781,9 @@ func (cm *CollaboratorManager) ListByCollaborator(ctx context.Context, collabora
 
 // GetCollaborator returns a specific collaborator
 func (cm *CollaboratorManager) GetCollaborator(ownerUsername, collaboratorUsername string) (*collaborator.Collaborator, error) {
+	if cm.removingOldGrants(ownerUsername) {
+		return nil, collaborator.ErrNotFound
+	}
 	containerName := ownerUsername + "-container"
 	c, err := cm.store.Get(context.Background(), containerName, collaboratorUsername)
 	if err == nil && c.RemovalPending {
@@ -769,10 +792,9 @@ func (cm *CollaboratorManager) GetCollaborator(ownerUsername, collaboratorUserna
 	return c, err
 }
 
-// RemoveCollaboratorsAddedUntil removes the collaborators a deleted box had:
-// those added at until or before. Later ones are a new box's of the same name.
+// RemoveAllCollaborators removes all collaborators for a container
 // This is called when deleting a container
-func (cm *CollaboratorManager) RemoveCollaboratorsAddedUntil(ownerUsername string, until time.Time) error {
+func (cm *CollaboratorManager) RemoveAllCollaborators(ownerUsername string) error {
 	containerName := ownerUsername + "-container"
 
 	// Get all collaborators first
@@ -783,48 +805,18 @@ func (cm *CollaboratorManager) RemoveCollaboratorsAddedUntil(ownerUsername strin
 
 	// Remove jump server accounts for all collaborators
 	for _, c := range collaborators {
-		if c.CreatedAt.After(until) {
-			continue
-		}
-		if err := cm.removeOldAccount(c, until); err != nil {
-			log.Printf("Warning: failed to remove jump server account %q: %v (manual cleanup: run userdel -r for it, unless a new box has that collaborator)", c.AccountName, err)
+		if err := deleteJumpServerAccountFn(c.AccountName, true); err != nil {
+			fmt.Printf("Warning: failed to remove jump server account %s: %v\n", c.AccountName, err)
 		}
 	}
 
-	// Remove them from the database
-	_, err = cm.store.RemoveByContainerUntil(context.Background(), containerName, until)
+	// Remove all collaborators from database
+	_, err = cm.store.RemoveByContainer(context.Background(), containerName)
 	if err != nil {
 		return fmt.Errorf("failed to remove collaborators from database: %w", err)
 	}
 
 	return nil
-}
-
-// removeOldAccount removes the host account of a deleted box's collaborator. The
-// grant may have been removed and made again for a new box since it was listed,
-// so it is read again under the lock that adds and removes hold. If the read
-// fails, the account goes: a collaborator of a new box then has to be added
-// again, whereas an account left behind would keep its old key.
-func (cm *CollaboratorManager) removeOldAccount(c *collaborator.Collaborator, until time.Time) error {
-	unlock, err := cm.lockForRemove(c.ContainerName, c.CollaboratorUsername)
-	if unlock != nil {
-		defer unlock()
-	}
-	if errors.Is(err, collaborator.ErrAccountBusy) {
-		return err
-	}
-	getRow := cm.getRow
-	if getRow == nil {
-		getRow = cm.store.Get
-	}
-	cur, err := getRow(context.Background(), c.ContainerName, c.CollaboratorUsername)
-	if errors.Is(err, collaborator.ErrNotFound) {
-		return nil // removed since, with its account
-	}
-	if err == nil && cur.CreatedAt.After(until) {
-		return nil
-	}
-	return deleteJumpServerAccountFn(c.AccountName, true)
 }
 
 // GenerateSSHCommand generates the SSH command for a collaborator

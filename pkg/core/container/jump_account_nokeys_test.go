@@ -3,6 +3,7 @@ package container
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 // stubEnsureJumpAccount replaces the host-side ensure seam for one test.
@@ -105,4 +106,30 @@ func TestCreate_AnAccountWhoseRemovalJustEndedIsNotKept(t *testing.T) {
 	if removed != 1 {
 		t.Errorf("the failed create removed its account %d times, want once", removed)
 	}
+}
+
+// The old account is still being removed when the create fails: it is not the
+// create's to remove.
+func TestCreate_AFailureLeavesAnAccountBeingRemovedAlone(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	prevExists, prevDelete := userExistsFn, deleteJumpServerAccountFn
+	t.Cleanup(func() { userExistsFn, deleteJumpServerAccountFn = prevExists, prevDelete })
+	userExistsFn = func(string) bool { return false } // userdel has just run
+	removed := 0
+	deleteJumpServerAccountFn = func(string, bool) error { removed++; return nil }
+	m := NewWithBackend(&noNetworkBackend{})
+	m.SetHostAccountBusy(func(string) bool { return true })
+	if _, err := m.Create(stagesOpts()); err == nil {
+		t.Fatal("Create succeeded without a network")
+	}
+	if removed != 0 {
+		t.Error("the failed create removed the old box's account")
+	}
+}
+
+// noNetworkBackend makes a create fail after the host account step.
+type noNetworkBackend struct{ stagesBackend }
+
+func (*noNetworkBackend) WaitForNetwork(string, time.Duration) (string, error) {
+	return "", errors.New("no address")
 }
