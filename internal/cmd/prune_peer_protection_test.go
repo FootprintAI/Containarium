@@ -95,7 +95,8 @@ func TestRunPrune_UnreportedProtection(t *testing.T) {
 				if !found {
 					t.Fatalf("output reports no skip:\n%s", out)
 				}
-				for _, want := range append(tc.wantSkipped, "delete protection") {
+				// Upgrading does not make a relayed box prunable from here.
+				for _, want := range append(tc.wantSkipped, "delete protection", "relays from another backend is always skipped") {
 					if !strings.Contains(skipped, want) {
 						t.Errorf("skip report lacks %q:\n%s", want, out)
 					}

@@ -13,8 +13,9 @@ import (
 )
 
 // The list says for which boxes delete_policy can be believed (#4876): this
-// daemon's own, a peer's own (every release that can protect a box sends it),
-// and a box a peer relayed only when that peer says so too.
+// daemon's own and a peer's own (every release that can protect a box sends
+// it). Never a box a peer relayed, whatever that peer says: a delete for it
+// through this daemon lands on the peer's own box of that username.
 func TestListContainers_SaysWhereDeletePolicyIsKnown(t *testing.T) {
 	body, err := protojson.Marshal(&pb.ListContainersResponse{Containers: []*pb.Container{
 		{Name: "peerown-container", CreatedAt: 1_700_000_000},
@@ -49,7 +50,7 @@ func TestListContainers_SaysWhereDeletePolicyIsKnown(t *testing.T) {
 		"local-container":   true,
 		"peerown-container": true,
 		"relayed-container": false,
-		"vouched-container": true,
+		"vouched-container": false,
 		"k8sown-container":  true,
 	}
 	for name, reported := range want {

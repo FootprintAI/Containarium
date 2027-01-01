@@ -1159,8 +1159,6 @@ func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.Container
 			// Protection from bulk deletion (#284); `prune` reads it from
 			// this daemon's list.
 			DeletePolicy string `json:"deletePolicy"`
-			// Whether the peer vouches for it; absent from older peers.
-			DeletePolicyReported bool `json:"deletePolicyReported"`
 		} `json:"containers"`
 	}
 	if err := json.Unmarshal(body, &data); err != nil {
@@ -1209,8 +1207,11 @@ func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.Container
 			Username:     c.Username,
 			DeletePolicy: deletePolicy,
 			// Every release that can protect a box sends that for its own.
-			// For one it relays, only a peer that says so has read it.
-			DeletePolicyReported: relayedFrom == "" || c.DeletePolicyReported,
+			// Never for one it relays, whatever it says: a delete for that
+			// through this daemon lands on the peer's own box of the same
+			// username. Relayed boxes are told apart by the creation time
+			// the peer lists, so keep that if CreatedAt is ever filled here.
+			DeletePolicyReported: relayedFrom == "",
 
 			PodmanEnabled: podmanEnabled,
 			State:         state,

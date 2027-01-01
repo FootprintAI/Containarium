@@ -35,7 +35,8 @@ the filters you pass, shows exactly which boxes match, and — after you confirm
 deletes each. Core platform containers and protected boxes are never eligible.
 
 A box on another backend is also skipped, and listed, when the daemon does not
-report its delete protection (a daemon older than this command).
+report its delete protection: a daemon older than this command, or a box that a
+backend relays from another backend.
 
 At least one filter is required (refusing to prune everything by accident).
 Filters combine with AND. By default you're prompted to confirm; use --yes to
@@ -234,7 +235,8 @@ func printUnvouched(unvouched []incus.ContainerInfo, ownErr error) {
 	if ownErr != nil {
 		fmt.Printf("The daemon's own backend could not be determined (%v), so its boxes are skipped too.\n", ownErr)
 	}
-	fmt.Println("Upgrade the daemon, and any backend that relays these boxes, to prune them.")
+	fmt.Println("Upgrading an older daemon lets prune handle the boxes on its direct peers. A box that a backend")
+	fmt.Println("relays from another backend is always skipped: prune it on a daemon that reaches its backend directly.")
 }
 
 // pruneOwnBackendID asks the daemon for its own backend ID.

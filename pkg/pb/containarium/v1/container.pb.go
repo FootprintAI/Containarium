@@ -1129,8 +1129,9 @@ type Container struct {
 	// True when delete_policy is what the box's own backend records, so an
 	// UNSPECIFIED value means "not protected". Set by ListContainers. False
 	// means the server cannot vouch for delete_policy: it predates this field,
-	// or the box was relayed by a backend that does. Bulk deletion must not
-	// treat such a box of another backend as unprotected (#4876).
+	// or a backend relays the box from another backend, which is never vouched
+	// for. Bulk deletion must not treat such a box of another backend as
+	// unprotected (#4876).
 	DeletePolicyReported bool `protobuf:"varint,38,opt,name=delete_policy_reported,json=deletePolicyReported,proto3" json:"delete_policy_reported,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
