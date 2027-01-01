@@ -39,8 +39,15 @@ func backdateCreate(s *ContainerServer, by time.Duration) {
 // "remote" is then scripted by beside. Deletes sent to each are counted.
 func besideCreate(t *testing.T, create, beside peerScript) (s *ContainerServer, onBeside, onCreate *atomic.Int32) {
 	t.Helper()
+	h, onBeside, onCreate := besideCreateHost(t, create, beside)
+	return h.s, onBeside, onCreate
+}
+
+func besideCreateHost(t *testing.T, create, beside peerScript) (h *failedCreateHost, onBeside, onCreate *atomic.Int32) {
+	t.Helper()
 	onBeside, onCreate = new(atomic.Int32), new(atomic.Int32)
-	s = newFailedCreateHost(t, false).s
+	h = newFailedCreateHost(t, false)
+	s := h.s
 	s.peerPool, _ = fakePeerWith(t, peerScript{})
 	create.id, create.onDelete = "other", func() { onCreate.Add(1) }
 	joinPeer(t, s.peerPool, create)
@@ -48,7 +55,7 @@ func besideCreate(t *testing.T, create, beside peerScript) (s *ContainerServer, 
 	backdateCreate(s, time.Hour)
 	beside.id, beside.onDelete = "remote", func() { onBeside.Add(1) }
 	joinPeer(t, s.peerPool, beside)
-	return s, onBeside, onCreate
+	return h, onBeside, onCreate
 }
 
 func failedCreatePeer() peerScript {
@@ -190,14 +197,19 @@ func TestForwardedCreate_UnclearOrderEndsWhenTheCreateLeftNothing(t *testing.T) 
 }
 
 // A peer that has the create's backend as its own peer lists the create's box
-// too, without a creation time. That is not a second box.
-func TestDeleteContainer_CreatesBoxRelayedByAnotherPeerIsDeleted(t *testing.T) {
+// too, without a creation time. A read takes it for the create's box. A delete is
+// refused, as the peer's own peer of that name can be another one (#4803).
+func TestDeleteContainer_CreatesBoxRelayedByAnotherPeerIsRefused(t *testing.T) {
 	relayed := relayedAlice("other")
 	s, onRelay, onCreate := besideCreate(t, peerScript{get: aliceAnswer(pb.ContainerState_CONTAINER_STATE_RUNNING, "")}, peerScript{list: relayed})
 	wantAlice(t, s, pb.ContainerState_CONTAINER_STATE_RUNNING, "other", "")
 
-	deleteAliceOK(t, s)
+	wantMayBeTwo(t, s, "other", "remote")
+	wantDeletes(t, onRelay, onCreate, 0, 0)
 
+	if err := deleteAliceOn(s, "other"); err != nil {
+		t.Errorf("delete on other: %v", err)
+	}
 	wantDeletes(t, onRelay, onCreate, 0, 1)
 }
 
@@ -241,7 +253,11 @@ func TestForwardedCreate_NewerBoxAlsoRelayedByAThirdPeerIsNewer(t *testing.T) {
 			return s, onBeside, onCreate
 		}
 		s, onBeside, onCreate := setup()
-		deleteAliceOK(t, s)
+		wantMayBeTwo(t, s, "relay", "remote")
+		wantDeletes(t, onBeside, onCreate, 0, 0)
+		if err := deleteAliceOn(s, "remote"); err != nil {
+			t.Errorf("delete on remote: %v", err)
+		}
 		wantDeletes(t, onBeside, onCreate, 1, 0)
 
 		s, _, _ = setup()

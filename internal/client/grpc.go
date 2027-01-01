@@ -564,12 +564,19 @@ func (c *GRPCClient) DeleteContainer(username string, force bool) error {
 // reply, which says whether a forced delete left a newer create in place
 // (#4794).
 func (c *GRPCClient) DeleteContainerWithResponse(username string, force bool) (*pb.DeleteContainerResponse, error) {
+	return c.DeleteContainerOn(username, "", force)
+}
+
+// DeleteContainerOn deletes the user's box on backendID only (#4803); with ""
+// the daemon decides, as DeleteContainerWithResponse.
+func (c *GRPCClient) DeleteContainerOn(username, backendID string, force bool) (*pb.DeleteContainerResponse, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	req := &pb.DeleteContainerRequest{
-		Username: username,
-		Force:    force,
+		Username:  username,
+		Force:     force,
+		BackendId: backendID,
 	}
 
 	resp, err := c.client.DeleteContainer(ctx, req)
@@ -2420,6 +2427,7 @@ func applyProtoLifecycle(info *incus.ContainerInfo, c *pb.Container) {
 	info.ProvisioningWarnings = c.ProvisioningWarnings
 	// Why a failed async create failed (#4250).
 	info.ProvisioningError = c.ProvisioningError
+	info.BackendID = c.BackendId
 }
 
 // QueryTraceEvents reads one page of a session's agent task trace via gRPC
