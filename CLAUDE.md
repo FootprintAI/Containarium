@@ -34,6 +34,30 @@ forever.
 **Before pushing any doc / runbook / PR description:** grep the diff
 for concrete names; if you're not sure, anonymize.
 
+## Contracts here, specific solutions as plugins
+
+This repository keeps its own design. When a feature needs a particular
+engine, model, vendor or deployment setup, what belongs here is the
+**contract** it plugs into, not that solution:
+
+- Define the contract first, on its own terms: a `.proto` service or a
+  small Go interface, and how an implementation registers with it. It must
+  make sense to someone who never sees the implementation that prompted it.
+- Test the contract here against a fake or a minimal reference
+  implementation.
+- Implementations are plugins. Anyone can write and maintain one, outside
+  this repository.
+- Names, defaults, fields and error messages in the contract do not assume
+  one implementation.
+
+**Before opening an issue or PR, ask:** would this still make sense if a
+different product filled the same role? If not, split it: the contract goes
+here, the rest stays with whoever runs that solution. That covers code,
+tests, docs, runbooks, changelog entries, branch names, commit messages and
+PR text.
+
+Integrations already in the tree are not a precedent for adding more.
+
 ## CLI-first, MCP wraps it
 
 When adding a new platform action (anything that mutates Containarium
