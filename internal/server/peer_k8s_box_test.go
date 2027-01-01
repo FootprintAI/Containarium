@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -195,10 +196,37 @@ func TestGetContainer_KubernetesPeerBoxOfAFailedCreate(t *testing.T) {
 	}
 }
 
-// Without an answer from the peer the list entry is what there is to report.
+// Once the peer answers that it no longer has the box (404), the list entry is
+// what there is to report.
 func TestGetContainer_KubernetesPeerBoxOfACreateWithoutAnAnswer(t *testing.T) {
 	s, _ := k8sCreate(t, nil)
 	wantAlice(t, s, pb.ContainerState_CONTAINER_STATE_RUNNING, "remote", "")
+}
+
+// While the peer cannot answer, the create may have failed: a read is an error,
+// not the running box the peer lists, and the record stays for the next poll.
+func TestGetContainer_KubernetesPeerBoxOfACreateWhileThePeerCannotAnswer(t *testing.T) {
+	s := newFailedCreateHost(t, false).s
+	s.peerPool, _ = fakePeerWith(t, peerScript{getStatus: http.StatusServiceUnavailable, list: `{"containers":[` + k8sAlice + `]}`})
+	createAlice(t, s, "remote")
+
+	list, err := s.ListContainers(adminListCtx(), &pb.ListContainersRequest{})
+	if err != nil {
+		t.Fatalf("ListContainers: %v", err)
+	}
+	if cs := list.GetContainers(); len(cs) != 1 || cs[0].GetUsername() != "alice" || cs[0].GetState() != pb.ContainerState_CONTAINER_STATE_RUNNING {
+		t.Fatalf("listed %v, want alice's box as running", cs)
+	}
+
+	for i := 0; i < 2; i++ {
+		got, err := s.GetContainer(asyncCreateCtx(context.Background()), &pb.GetContainerRequest{Username: "alice"})
+		if status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), `"remote"`) {
+			t.Fatalf("GetContainer #%d: got %v, err = %v, want Unavailable naming the create's backend", i+1, got, err)
+		}
+		if rec := recordedBackend(s); rec != "remote" {
+			t.Fatalf("after GetContainer #%d the record names %q, want %q", i+1, rec, "remote")
+		}
+	}
 }
 
 // The user's only box is not taken for a second, relayed one while its create
