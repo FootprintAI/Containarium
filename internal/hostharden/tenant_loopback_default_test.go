@@ -191,7 +191,7 @@ func TestTenantDefault_DeleteRule(t *testing.T) {
 		"check cannot answer":               {checkErr: errors.New("permission denied"), wantErr: true},
 		"exit 2 with the group present":     {checkErr: exitErr(2), wantErr: true},
 		"group gone, no rule":               {checkErr: exitErr(2), groupGone: true},
-		"group gone, rule under its number": {checkErr: exitErr(2), groupGone: true, listing: listed, wantDel: 1},
+		"group gone, rule under its number": {checkErr: exitErr(2), groupGone: true, listing: listed, wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			left, deleted := tc.copies, 0
@@ -217,6 +217,71 @@ func TestTenantDefault_DeleteRule(t *testing.T) {
 			err := d.deleteRule("iptables", rule)
 			if (err != nil) != tc.wantErr || deleted != tc.wantDel {
 				t.Fatalf("err=%v deleted=%d", err, deleted)
+			}
+		})
+	}
+}
+
+// With the tenant group deleted, a listed rule of the same shape may belong to
+// another group: --disable must report it, not delete it (#4918).
+func TestTenantDefault_DisableWithGroupAbsentDeletesNothing(t *testing.T) {
+	const (
+		tail     = " -p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN -m owner --gid-owner 4242 --suppl-groups -j REJECT --reject-with tcp-reset"
+		loopback = "-A OUTPUT -o lo" + tail
+		metadata = "-A OUTPUT -d 169.254.169.254/32" + tail
+		other    = "-A OUTPUT -o lo -j ACCEPT"
+	)
+	for name, tc := range map[string]struct {
+		listing []string
+		want    []string
+	}{
+		"no rule of this shape":         {listing: []string{"-P OUTPUT ACCEPT", other}},
+		"another group's loopback rule": {listing: []string{other, loopback}, want: []string{loopback}},
+		"loopback and metadata rules":   {listing: []string{loopback, other, metadata}, want: []string{loopback, metadata}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _, _ := testDefault(t)
+			if err := os.WriteFile(d.unitPath, []byte(tenantLoopbackUnit("/bin/x")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			d.run = func(cmd string, args ...string) ([]byte, error) {
+				switch {
+				case cmd == "systemctl":
+					return nil, nil
+				case cmd == "getent":
+					return nil, exitErr(2)
+				case args[2] == "-S":
+					return []byte(strings.Join(tc.listing, "\n") + "\n"), nil
+				case args[2] == "-D":
+					t.Errorf("deleted a rule known only by its shape: %s %s", cmd, strings.Join(args, " "))
+					return nil, nil
+				}
+				return nil, exitErr(2)
+			}
+			err := d.disable()
+			if (err != nil) != (len(tc.want) > 0) {
+				t.Fatalf("err=%v", err)
+			}
+			for _, tool := range []string{"iptables", "ip6tables"} {
+				for _, rule := range tc.want {
+					if n := strings.Count(err.Error(), "\n  "+tool+" "+rule); n != 1 {
+						t.Errorf("%s %s: shown %d times, want 1, in:\n%v", tool, rule, n, err)
+					}
+				}
+			}
+			// Once the group exists again a repeat succeeds without looking at
+			// these rules, so the error must not let that pass for removal.
+			if err != nil && !strings.Contains(err.Error(), "a later --disable that succeeds does not show they are gone") {
+				t.Errorf("no warning about a later success:\n%v", err)
+			}
+			if err != nil && strings.Contains(err.Error(), other) {
+				t.Errorf("unrelated rule reported:\n%v", err)
+			}
+			if _, serr := os.Stat(d.optOutPath); serr != nil {
+				t.Errorf("opt-out marker not written: %v", serr)
+			}
+			if _, serr := os.Stat(d.unitPath); !os.IsNotExist(serr) {
+				t.Errorf("boot unit still there: %v", serr)
 			}
 		})
 	}

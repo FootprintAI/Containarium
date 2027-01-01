@@ -73,6 +73,9 @@ func TestBlockTenantLoopbackCmd_TextNamesMetadata(t *testing.T) {
 			t.Errorf("Long does not name %s", a)
 		}
 	}
+	if !strings.Contains(c.Long, "group was deleted, --disable cannot tell") {
+		t.Error("Long does not say what --disable does once the tenant group is deleted")
+	}
 	if f := c.Flags().Lookup("persist"); f == nil || !strings.Contains(f.Usage, "metadata") {
 		t.Errorf("--persist usage does not mention the metadata rules: %+v", f)
 	}
