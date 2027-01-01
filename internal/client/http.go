@@ -286,6 +286,9 @@ type containerResponse struct {
 	// Why a failed async create failed (#4250).
 	ProvisioningError string `json:"provisioningError"`
 	BackendID         string `json:"backendId"`
+	DeletePolicy      string `json:"deletePolicy"` // protojson enum name, e.g. DELETE_POLICY_PROTECTED
+	// Absent from a daemon that predates it, which reads as false (#4876).
+	DeletePolicyReported bool `json:"deletePolicyReported"`
 }
 
 type resourceLimits struct {
@@ -364,6 +367,11 @@ func containerToIncusInfo(c *containerResponse) incus.ContainerInfo {
 	info.ProvisioningWarnings = c.ProvisioningWarnings
 	info.ProvisioningError = c.ProvisioningError
 	info.BackendID = c.BackendID
+	// `prune` skips protected boxes (#284).
+	if c.DeletePolicy == pb.DeletePolicy_DELETE_POLICY_PROTECTED.String() {
+		info.DeletePolicy = incus.DeletePolicyProtected
+	}
+	info.DeletePolicyReported = c.DeletePolicyReported
 
 	return info
 }
@@ -385,6 +393,31 @@ func parseCreatedAt(s string) time.Time {
 		return t
 	}
 	return time.Time{}
+}
+
+// LocalBackendID returns the backend ID of the daemon itself, "" when it has
+// none (no peers). Admin-only on the daemon.
+func (c *HTTPClient) LocalBackendID() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	resp, err := c.doRequest(ctx, http.MethodGet, "/v1/backends", nil)
+	if err != nil {
+		return "", fmt.Errorf("list backends: %w", err)
+	}
+	defer drainClose(resp)
+	body, err := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
+	if err != nil {
+		return "", fmt.Errorf("list backends: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		return "", httpError(body, resp.StatusCode, "list backends")
+	}
+	out := &pb.ListBackendsResponse{}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, out); err != nil {
+		return "", fmt.Errorf("list backends: %w", err)
+	}
+	return localBackendID(out), nil
 }
 
 // ListContainers lists all containers via HTTP

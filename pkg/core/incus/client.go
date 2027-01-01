@@ -685,6 +685,10 @@ type ContainerInfo struct {
 	// auto-reap, `containarium prune`) skips the box — only a deliberate
 	// single-box delete can remove it. Empty = unprotected (today's default).
 	DeletePolicy string
+	// DeletePolicyReported says the listing can vouch for DeletePolicy, so an
+	// empty one means unprotected. Populated by remote API clients and the
+	// PeerPool fan-out only (#4876).
+	DeletePolicyReported bool
 
 	// ToolAccess mirrors user.containarium.tool_access (#2944): the level
 	// recorded for platform-started agent runs (ToolAccessNone,
