@@ -2131,6 +2131,7 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		instanceMayRemain = !noInstance
 		removedNothing = noInstance
 		leftNothing := noInstance && failedCreate != nil
+		endsOlder := false // the older create is all that the delete is about
 		// Not found locally — try peers, unless the caller asked for this
 		// daemon's box only. A create that failed on this daemon is what a
 		// read reports, so its delete stays here too: a box of the user that
@@ -2141,22 +2142,24 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		// Nor does it go on when this daemon could not delete its own box or
 		// could not tell whether it has one: that error is the answer (#4803).
 		if s.peerPool != nil && reach == deleteOnAnyBackend && noInstance && failedCreate == nil && (!createInFlight || newerPeer != "") {
-			s.settleDelete(req.Username, deleteSeq, true)
 			d, refused := newer.withoutBoxHere, newer.withoutBoxErr
 			switch {
 			case newerPeer == "":
 				d, refused = s.choosePeerDelete(ctx, req, fwdRec, olderBoxes)
-			case cancelledCreate && newer.createGone && d.createOnly && d.backendID == newerPeer:
-				// The newer create left nothing: cancelling the older one is
-				// the delete. Its peer would answer one with an error.
+			case newer.onlyOlder && !claim.kept:
+				// Cancelling the older create is the delete, also when another
+				// delete that has not ended did it. Once one has succeeded,
+				// reads report the peers' boxes and the usual rules apply.
 				s.forgetForwardedCreation(req.Username, fwdRec)
-				d = peerDelete{unchecked: d.unchecked}
+				d, refused = peerDelete{unchecked: d.unchecked}, nil
+				endsOlder = claim.entry != nil
 			}
 			if refused != nil {
 				s.uncancelPendingCreation(req.Username, cancelledCreate)
 				return nil, refused
 			}
 			if d.backendID != "" {
+				s.settleDelete(req.Username, deleteSeq, true)
 				if err := s.reserveDelete(req.Username, deleteSeq, d.backendID); err != nil {
 					s.uncancelPendingCreation(req.Username, cancelledCreate)
 					return nil, err
@@ -2195,10 +2198,10 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		}
 		// The create has no instance yet: cancelling it is the delete, and
 		// its goroutine removes the box it goes on to finish.
-		if noInstance && createInFlight {
+		if noInstance && (createInFlight || endsOlder) {
 			// A repeat cancels nothing: it cannot answer for a newer create,
 			// whose box is still to come (#4838).
-			if !cancelledCreate && s.newerCreateUnderWay(cancelling) {
+			if !cancelledCreate && !endsOlder && s.newerCreateUnderWay(cancelling) {
 				return nil, status.Errorf(codes.Unavailable, "cannot delete the box of user %q: a newer create for that user is in progress; try again once it has ended", req.Username)
 			}
 			return &pb.DeleteContainerResponse{
@@ -2395,6 +2398,8 @@ type creationClaim struct {
 	// "" when it ran here.
 	superseded bool
 	newerPeer  string
+	// kept: an earlier delete that met the create has succeeded.
+	kept bool
 }
 
 // newerCreatePeer returns the backend that a create newer than the user's
@@ -2417,7 +2422,7 @@ func (s *ContainerServer) claimCreation(username string) creationClaim {
 	if p == nil || p.Done {
 		return creationClaim{}
 	}
-	claim := creationClaim{now: !p.Cancelled, entry: p, superseded: p.superseded, newerPeer: p.newerPeer}
+	claim := creationClaim{now: !p.Cancelled, entry: p, superseded: p.superseded, newerPeer: p.newerPeer, kept: p.cancelKept}
 	p.Cancelled = true
 	return claim
 }

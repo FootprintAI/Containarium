@@ -156,8 +156,11 @@ func TestDeleteContainer_GoesWhereAReadPoints(t *testing.T) {
 							if want := map[bool]int{true: 0, false: 1}[gone]; sent["other"] != want || len(sent) != want {
 								t.Errorf("%s: sent to %v, want %d to the create's peer only", name, sent, want)
 							}
-						case c.olderHere && reported == "" && gone:
-							// Nothing is left on a peer: only the older create ends.
+						case c.olderHere && gone && onRemote != "newer" && onRelay != "newer" && (createScript.list == "" || onRemote != "none" || onRelay != "none"):
+							// Nothing is left of the newer create: only the older
+							// one ends. Without a box here, as with one, a read
+							// has not shown the others (#4894). When its peer is
+							// the only one that still lists a box, it is asked.
 							if len(sent) != 0 {
 								t.Errorf("%s: sent to %v, want none", name, sent)
 							}
