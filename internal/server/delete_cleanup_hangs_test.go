@@ -256,7 +256,7 @@ func TestClaims_NoOlderBoxLivesBesideACleanup(t *testing.T) {
 				if box && acted {
 					t.Fatalf("%s %v: after step %d the box lives beside the cleanup of %c", order, res, i, d)
 				}
-				if claims[d].counted && (cur != p || p.Done && p.deletes == 0) {
+				if claims[d].entry != nil && (cur != p || p.Done && p.deletes == 0) {
 					t.Fatalf("%s %v: after step %d a new create is accepted during the cleanup of %c", order, res, i, d)
 				}
 			}
