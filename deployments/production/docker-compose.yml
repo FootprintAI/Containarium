@@ -12,16 +12,6 @@ services:
     networks:
       - containarium-net
 
-  web-ui:
-    image: ghcr.io/footprintai/containarium-web-ui:latest
-    ports:
-      - "127.0.0.1:3000:3000"
-    restart: unless-stopped
-    networks:
-      - containarium-net
-    depends_on:
-      - containarium
-
   nginx:
     image: nginx:alpine
     ports:
@@ -32,7 +22,6 @@ services:
       - ./ssl:/etc/nginx/ssl:ro
     depends_on:
       - containarium
-      - web-ui
     restart: unless-stopped
     networks:
       - containarium-net
