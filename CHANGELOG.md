@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.162.2] - 2027-01-02
+
+
 ### Security
 
 - **The exec allow list now checks execute permission added to a mapped file**
@@ -16,6 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a file. Any `mprotect` asking for execute on a file that is not admitted is
   refused, also on a mapping made executable before the list was armed. On an
   overlay mount it is refused for admitted files too.
+
+### Fixed
+
+- **Forwarded box creation stops when the caller cancels during peer listing** (#4826). Cancelling a forwarded `CreateContainer` request while other peers are being listed now aborts the peer listing and returns without forwarding the create or recording a pending box.
+- **`label` and `info` preserve non-NotFound container read errors** (#4859). Non-404 / non-NotFound errors (such as `503 Service Unavailable`, authentication failures, or transport errors) returned when reading a container are no longer wrapped as `container not found`.
+- **An older create no longer waits for a delete's cleanup** (#4924). An
+  asynchronous create that finished while a delete of the same user ran waited
+  for the cleanup too, which has no time limit, and for every delete sent
+  meanwhile. It now waits only until the box is gone or the delete is refused,
+  and not for deletes sent after it finished. New asynchronous creates of the
+  user are still refused until the cleanup has ended.
 
 ## [0.162.1] - 2027-01-01
 
