@@ -120,8 +120,12 @@ func postgresHBAUntaggedBroadLine(cidr string) string {
 // subnet: cidr as configured, its network form, and the bridge's own address
 // with the same prefix. The configured value is normally the bridge address
 // ("10.100.0.1/24"), but the network form when looking it up failed, so one
-// start can differ from the next. bridgeIP may be empty; an address outside the
-// subnet is ignored.
+// start can differ from the next. bridgeIP may be empty.
+//
+// The bridge address also decides a subnet the configured value does not name:
+// when the bridge cannot be looked up the daemon falls back to the built-in
+// default CIDR, while the untagged rule an earlier release left holds the
+// subnet the bridge is really on (#4696).
 func subnetSpellings(cidr, bridgeIP string) []string {
 	out := []string{cidr}
 	_, network, err := net.ParseCIDR(cidr)
@@ -129,9 +133,17 @@ func subnetSpellings(cidr, bridgeIP string) []string {
 		return out
 	}
 	out = append(out, network.String())
-	if ip := net.ParseIP(bridgeIP); ip != nil && network.Contains(ip) {
-		ones, _ := network.Mask.Size()
-		out = append(out, fmt.Sprintf("%s/%d", ip, ones))
+	ip := net.ParseIP(strings.TrimSpace(bridgeIP))
+	if ip == nil || ip.To4() == nil {
+		return out
+	}
+	ones, _ := network.Mask.Size()
+	if network.Contains(ip) {
+		return append(out, fmt.Sprintf("%s/%d", ip, ones))
+	}
+	bridgeCIDR := fmt.Sprintf("%s/%d", ip, ones)
+	if _, bridgeNet, err := net.ParseCIDR(bridgeCIDR); err == nil {
+		return append(out, bridgeCIDR, bridgeNet.String())
 	}
 	return out
 }
@@ -197,6 +209,7 @@ func (cs *CoreServices) configurePostgresAccess(ctx context.Context) (limited bo
 			"falling back to the subnet-wide rule. Check which address the daemon connects from.", daemonIP, err)
 		return false, cs.applyBroadHBA(ctx)
 	}
+
 	log.Printf("PostgreSQL access limited to the daemon (%s) and the metrics container (%q); connection logging on", daemonIP, cs.grafanaClientIP())
 	return true, nil
 }

@@ -358,6 +358,8 @@ func TestConfigurePostgresAccess_RunAgain(t *testing.T) {
 		{"network form configured, old line has the gateway address", daemonIP, cidr, "10.100.0.1/24"},
 		{"gateway address configured, old line has the network form", daemonIP, "10.100.0.1/24", cidr},
 		{"the gateway is not the first address", "10.100.0.254", cidr, "10.100.0.254/24"},
+		{"default CIDR configured after failed bridge lookup, old line has real subnet", "10.200.0.1", cidr, "10.200.0.0/24"},
+		{"default CIDR configured after failed bridge lookup, old line has real gateway", "10.200.0.1", cidr, "10.200.0.1/24"},
 	} {
 		t.Run("an old subnet line in the other spelling is removed: "+tc.name, func(t *testing.T) {
 			b := newAccessBox(t, nil)
