@@ -51,6 +51,40 @@ func forceReadErr(username string, err error) error {
 	return nil
 }
 
+// boxClient is what deleteBoxLeftOnTarget needs of the HTTP and gRPC clients.
+type boxClient interface {
+	GetContainer(username string) (*incus.ContainerInfo, error)
+	DeleteContainerOn(username, backendID string, force bool) (*pb.DeleteContainerResponse, error)
+}
+
+// leavesPeerBox reports whether the delete `create --force` has just sent can
+// have left a box on target, the backend the create is aimed at. A create that
+// failed on the daemon or still runs there is deleted without touching a box a
+// peer has (#4793, #4806). deletedFrom is the backend that delete named.
+func leavesPeerBox(failedCreate, inFlight bool, deletedFrom, target string) bool {
+	return (failedCreate || inFlight) && target != "" && deletedFrom != target
+}
+
+// deleteBoxLeftOnTarget deletes the box username still has on target after an
+// unfinished create was deleted: the peer would refuse the new create beside it
+// (#4811). Only a box the daemon reports on target is deleted, and the delete
+// names target, so a box on another or an unknown backend stays.
+func deleteBoxLeftOnTarget(c boxClient, username, target string) error {
+	info, err := c.GetContainer(username)
+	if readErr := forceReadErr(username, err); readErr == nil {
+		if exists, _ := existsForForce(info, err); !exists || info.BackendID != target {
+			return nil
+		}
+		var resp *pb.DeleteContainerResponse
+		resp, err = c.DeleteContainerOn(username, target, true)
+		err = forceDeleteOutcome(username, false, resp, err)
+	}
+	if err != nil {
+		return fmt.Errorf("the unfinished create of '%s' was deleted, but a box on backend %q could not be ruled out or removed, so nothing was created: %w", username, target, err)
+	}
+	return nil
+}
+
 // forceDeleteErr is the error that stops `create --force` when deleting the
 // existing box failed, nil when the delete succeeded. A failed delete always
 // stops the replacement create, a failed create's box included. A daemon
