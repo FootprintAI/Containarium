@@ -5,7 +5,10 @@
 Stackless creates whose source image + podman setting match the bake's
 recorded properties clone the baked image and skip the in-container package
 install — measured on a production backend: **~190s → ~72s per create**, and
-no mid-create exposure to distro/mirror outages.
+no mid-create exposure to distro/mirror outages. One exception: an unprivileged
+podman box on a host that restricts user namespaces still downloads the
+`apparmor` package. That is limited to about 100 seconds, and a failure is a
+warning, not a failed create.
 
 ## One-time bake
 
