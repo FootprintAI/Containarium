@@ -339,7 +339,7 @@ type FilePolicy struct {
 type FileHookPath uint8
 
 const (
-	// FileHookPathFmodRet attaches fmod_ret to the two security_* functions.
+	// FileHookPathFmodRet attaches fmod_ret to the security_* functions.
 	FileHookPathFmodRet FileHookPath = iota + 1
 	// FileHookPathBPFLSM attaches BPF-LSM programs. Only used when "bpf" is in
 	// the active LSM list: without it they attach and are never called.
@@ -455,7 +455,7 @@ func (f *FilePolicy) Apply(cgroup uint64, level uint32, st FilePolicyState) erro
 // Remove forgets the cgroup and all its keys.
 func (f *FilePolicy) Remove(cgroup uint64) error { return f.bind.remove(cgroup) }
 
-// Close detaches both hooks and frees the maps. The links are not pinned, so
+// Close detaches the hooks and frees the maps. The links are not pinned, so
 // the kernel also detaches them if the daemon dies: nothing is refused after.
 func (f *FilePolicy) Close() error {
 	var first error

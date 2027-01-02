@@ -25,7 +25,7 @@
 // Exceptions (#4004): allow_exes lists, per (cgroup, listed file), the
 // executables that may touch it anyway, keyed by the CALLER's executable inode
 // (current->mm->exe_file), never by comm, which a tenant can set. One decision
-// function (decide) serves both hooks, so a BPF-LSM entry point can reuse it
+// function (decide) serves every hook, so a BPF-LSM entry point can reuse it
 // (#4008).
 //
 // Build: clang -O2 -g -target bpf -D__TARGET_ARCH_x86 -c fmodret.bpf.c -o fmodret.bpf.o
@@ -291,7 +291,9 @@ static __always_inline bool maps_executable(struct file *file, unsigned long pro
 }
 
 // Execute permission added to an existing mapping is the same act as mapping the
-// file executable. Anonymous memory has no file and stays out of scope.
+// file executable. Anonymous memory has no file and stays out of scope. Any
+// mprotect asking for PROT_EXEC on an unadmitted file is refused, including on a
+// mapping that was already executable before the list was armed.
 static __always_inline int decide_mprotect(struct vm_area_struct *vma, unsigned long prot)
 {
 	if (!(prot & PROT_EXEC))
