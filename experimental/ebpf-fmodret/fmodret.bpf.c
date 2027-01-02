@@ -25,11 +25,11 @@
 // Exceptions (#4004): allow_exes lists, per (cgroup, listed file), the
 // executables that may touch it anyway, keyed by the CALLER's executable inode
 // (current->mm->exe_file), never by comm, which a tenant can set. One decision
-// function (decide) serves both hooks, so a BPF-LSM entry point can reuse it
+// function (decide) serves every hook, so a BPF-LSM entry point can reuse it
 // (#4008).
 //
 // Build: clang -O2 -g -target bpf -D__TARGET_ARCH_x86 -c fmodret.bpf.c -o fmodret.bpf.o
-// (no vmlinux.h: the four kernel structs below are CO-RE-relocated by name.)
+// (no vmlinux.h: the kernel structs below are CO-RE-relocated by name.)
 
 #include <stdbool.h>
 #include <linux/bpf.h>
@@ -43,13 +43,17 @@
 #define HOOK_OPEN    1
 #define HOOK_EXEC    2
 #define HOOK_WRITE   3 /* allow list: writing to an admitted file */
-#define HOOK_MMAP    4 /* allow list: mapping an unadmitted file executable */
+#define HOOK_MMAP    4 /* allow list: an unadmitted file becoming executable memory */
 /* watched_cgroups value: MODE_* in the low bits, plus this flag when the box
  * runs only what exec_admit lists for it (#4009). */
 #define MODE_MASK        3
 #define FLAG_EXEC_ALLOW  4
 #define FMODE_WRITE      2
+#define PROT_READ        1
 #define PROT_EXEC        4
+#define READ_IMPLIES_EXEC 0x0400000 /* a task personality flag */
+#define MNT_NOEXEC       0x04 /* vfsmount mnt_flags */
+#define SB_I_NOEXEC      0x02 /* super_block s_iflags */
 /* deny_inodes value: which operations are refused on the listed file. */
 #define OP_OPEN      1
 #define OP_EXEC      2
@@ -57,12 +61,15 @@
 #define EVENT_WINDOW_NS 100000000ULL /* one event per (cgroup, inode, hook) per 100 ms */
 #define RING_BYTES      (1 << 18)
 
-struct super_block { __u32 s_dev; } __attribute__((preserve_access_index));
+struct super_block { __u32 s_dev; unsigned long s_iflags; } __attribute__((preserve_access_index));
+struct vfsmount { int mnt_flags; struct super_block *mnt_sb; } __attribute__((preserve_access_index));
+struct path { struct vfsmount *mnt; } __attribute__((preserve_access_index));
 struct inode { struct super_block *i_sb; unsigned long i_ino; } __attribute__((preserve_access_index));
-struct file { unsigned int f_mode; struct inode *f_inode; } __attribute__((preserve_access_index));
+struct file { unsigned int f_mode; struct inode *f_inode; struct path f_path; } __attribute__((preserve_access_index));
 struct linux_binprm { struct file *file; } __attribute__((preserve_access_index));
 struct mm_struct { struct file *exe_file; } __attribute__((preserve_access_index));
-struct task_struct { struct mm_struct *mm; } __attribute__((preserve_access_index));
+struct task_struct { struct mm_struct *mm; unsigned int personality; } __attribute__((preserve_access_index));
+struct vm_area_struct { struct file *vm_file; } __attribute__((preserve_access_index));
 
 // A listed file, in one cgroup. Every field is naturally aligned, so the key has
 // no padding holes and userspace and the kernel hash the same bytes.
@@ -266,14 +273,53 @@ int BPF_PROG(deny_exec, struct linux_binprm *bprm, int ret)
 	return decide(BPF_CORE_READ(bprm, file), HOOK_EXEC);
 }
 
+// Whether security_mmap_file's caller will get an executable mapping. That
+// function is given the protection asked for; under READ_IMPLIES_EXEC the kernel
+// adds PROT_EXEC to a read mapping itself, except on a noexec mount (mmap_prot).
+// The other hooks below are handed the protection after that adjustment.
+static __always_inline bool maps_executable(struct file *file, unsigned long prot)
+{
+	if (prot & PROT_EXEC)
+		return true;
+	if (!(prot & PROT_READ))
+		return false;
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	if (!(BPF_CORE_READ(task, personality) & READ_IMPLIES_EXEC))
+		return false;
+	return !(BPF_CORE_READ(file, f_path.mnt, mnt_flags) & MNT_NOEXEC) &&
+	       !(BPF_CORE_READ(file, f_path.mnt, mnt_sb, s_iflags) & SB_I_NOEXEC);
+}
+
+// Execute permission added to an existing mapping is the same act as mapping the
+// file executable. Anonymous memory has no file and stays out of scope. Any
+// mprotect asking for PROT_EXEC on an unadmitted file is refused, including on a
+// mapping that was already executable before the list was armed.
+static __always_inline int decide_mprotect(struct vm_area_struct *vma, unsigned long prot)
+{
+	if (!(prot & PROT_EXEC))
+		return 0;
+	struct file *file = BPF_CORE_READ(vma, vm_file);
+	if (!file)
+		return 0;
+	return decide(file, HOOK_MMAP);
+}
+
 SEC("fmod_ret/security_mmap_file")
 int BPF_PROG(deny_mmap, struct file *file, unsigned long prot, unsigned long flags, int ret)
 {
 	if (ret)
 		return ret;
-	if (!file || !(prot & PROT_EXEC))
+	if (!file || !maps_executable(file, prot))
 		return 0; // anonymous, or not executable
 	return decide(file, HOOK_MMAP);
+}
+
+SEC("fmod_ret/security_file_mprotect")
+int BPF_PROG(deny_mprotect, struct vm_area_struct *vma, unsigned long reqprot, unsigned long prot, int ret)
+{
+	if (ret)
+		return ret;
+	return decide_mprotect(vma, prot);
 }
 
 // The BPF-LSM entry points (#4008): the same decision function, attached where
@@ -302,6 +348,14 @@ int BPF_PROG(lsm_deny_mmap, struct file *file, unsigned long reqprot, unsigned l
 	if (!file || !(prot & PROT_EXEC))
 		return 0;
 	return decide(file, HOOK_MMAP);
+}
+
+SEC("lsm/file_mprotect")
+int BPF_PROG(lsm_deny_mprotect, struct vm_area_struct *vma, unsigned long reqprot, unsigned long prot, int ret)
+{
+	if (ret)
+		return ret;
+	return decide_mprotect(vma, prot);
 }
 
 char LICENSE[] SEC("license") = "Dual MIT/GPL";

@@ -2,7 +2,7 @@
 
 // Real-kernel coverage for the fmod_ret file-policy binding (#4013), in the
 // ebpf-load lane (root, a BTF kernel, never a container): the compiled object
-// loads and attaches both hooks, Apply makes an open or exec from a process in
+// loads and attaches its hooks, Apply makes an open or exec from a process in
 // the box fail with EPERM, Remove restores it, an allowed executable is excepted
 // by inode, a full map leaves the box untouched, and with the holder killed
 // nothing is refused any more. Every test is named TestFilePolicy_* and the lane
@@ -107,10 +107,10 @@ func secretFile(t *testing.T) string {
 	return p
 }
 
-func TestFilePolicy_LoadsAndAttachesBothHooks(t *testing.T) {
+func TestFilePolicy_LoadsAndAttachesEveryHook(t *testing.T) {
 	fp := loadFilePolicy(t)
-	if len(fp.links) != 3 {
-		t.Fatalf("attached %d hooks, want 3 (security_file_open, security_bprm_check, security_mmap_file)", len(fp.links))
+	if len(fp.links) != 4 {
+		t.Fatalf("attached %d hooks, want 4 (security_file_open, security_bprm_check, security_mmap_file, security_file_mprotect)", len(fp.links))
 	}
 }
 

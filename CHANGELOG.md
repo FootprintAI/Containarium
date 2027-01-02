@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **The exec allow list now checks execute permission added to a mapped file**
+  (GHSA-297c-85m9-68mf). It is also checked when the kernel adds the permission
+  to a read mapping itself. In an allow-list box, making shared anonymous memory
+  executable with `mprotect` is now refused too, because the kernel backs it with
+  a file. Any `mprotect` asking for execute on a file that is not admitted is
+  refused, also on a mapping made executable before the list was armed. On an
+  overlay mount it is refused for admitted files too.
+
 ## [0.162.1] - 2027-01-01
 
 

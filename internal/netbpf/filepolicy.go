@@ -31,6 +31,9 @@ const (
 	progFileMmap    = "deny_mmap"
 	progLSMFileMmap = "lsm_deny_mmap"
 
+	progFileMprotect    = "deny_mprotect"
+	progLSMFileMprotect = "lsm_deny_mprotect"
+
 	mapFileWatched = "watched_cgroups"
 	mapFileDeny    = "deny_inodes"
 	mapFileAllow   = "allow_exes"
@@ -336,7 +339,7 @@ type FilePolicy struct {
 type FileHookPath uint8
 
 const (
-	// FileHookPathFmodRet attaches fmod_ret to the two security_* functions.
+	// FileHookPathFmodRet attaches fmod_ret to the security_* functions.
 	FileHookPathFmodRet FileHookPath = iota + 1
 	// FileHookPathBPFLSM attaches BPF-LSM programs. Only used when "bpf" is in
 	// the active LSM list: without it they attach and are never called.
@@ -374,12 +377,12 @@ func ActiveFileHookPath() FileHookPath {
 
 func fileHookPrograms(p FileHookPath) []string {
 	if p == FileHookPathBPFLSM {
-		return []string{progLSMFileOpen, progLSMFileExec, progLSMFileMmap}
+		return []string{progLSMFileOpen, progLSMFileExec, progLSMFileMmap, progLSMFileMprotect}
 	}
-	return []string{progFileOpen, progFileExec, progFileMmap}
+	return []string{progFileOpen, progFileExec, progFileMmap, progFileMprotect}
 }
 
-// LoadFilePolicyFromBytes loads the object and attaches both hooks through the
+// LoadFilePolicyFromBytes loads the object and attaches its hooks through the
 // path this kernel's LSM list selects, falling back to fmod_ret if BPF-LSM is
 // selected but cannot be loaded or attached. Anything
 // that fails (no BTF, no fmod_ret support, verifier rejection) returns an error
@@ -452,7 +455,7 @@ func (f *FilePolicy) Apply(cgroup uint64, level uint32, st FilePolicyState) erro
 // Remove forgets the cgroup and all its keys.
 func (f *FilePolicy) Remove(cgroup uint64) error { return f.bind.remove(cgroup) }
 
-// Close detaches both hooks and frees the maps. The links are not pinned, so
+// Close detaches the hooks and frees the maps. The links are not pinned, so
 // the kernel also detaches them if the daemon dies: nothing is refused after.
 func (f *FilePolicy) Close() error {
 	var first error
