@@ -73,6 +73,8 @@ containarium daemon --peers 10.0.0.12:8080                  # keyed by its addre
 containarium daemon --peers backend-b=10.0.0.12:8080        # keyed by an explicit id
 ```
 
+A peer on another host also needs TLS or `--insecure-peer-http`: see [Plain HTTP to a static peer](#plain-http-to-a-static-peer).
+
 An address-only peer is keyed by its address. That is enough to list and forward operations, but not to **move** containers to it: `move --target <id>` takes the peer's key and then requires an incus remote with that same name, and a remote name cannot contain a colon.
 
 To move containers to a static peer, give it an id and register the matching remote on the source host:
@@ -93,11 +95,21 @@ The daemon probes each static peer itself, with `GET /health` on the peer's addr
 
 - **Healthy**: the peer answered with a daemon health status and has finished starting. The operations under [Operation Routing](#operation-routing) reach it: its boxes are listed with the local ones, and reads, deletes and the other forwarded calls go to it. Forwarded calls carry the caller's token, so the peer must accept tokens issued by this daemon (the same JWT secret).
 - **Down** (no answer within 5 seconds, an error, an answer that is not a daemon's health status, or still starting): the peer is skipped and reported as unreachable with the reason `static peer is not passing this daemon's health checks`. Its boxes are missing from the list, which names the peer as unreachable. An operation that searches the peers for its box, such as start, stop, resize or delete, and does not find it says a backend is unreachable, not that the box does not exist. Get Container does not say so: it can answer not found for a box on a peer that is down.
+- **Refused** (plain HTTP to another host without the opt-in, see [Plain HTTP](#plain-http-to-a-static-peer)): handled as a peer that is down, with a reason that names `--insecure-peer-http`. Nothing is sent to it, not even the probe.
 - **Back**: the next probe that succeeds puts it back in use. No restart is needed.
 
-Without sentinel certificates, calls to a static peer, including the caller's token, use plain HTTP, and the operator chooses that address.
-
 A static peer has no pool tag, so a create that names only a `pool` is never placed on it. Name the peer with `backend_id` instead.
+
+### Plain HTTP to a static peer
+
+Without sentinel certificates, calls to a static peer, including the caller's token, would use plain HTTP. The daemon refuses that for an address off its own host, as it does for a sentinel-discovered peer. A loopback address (`localhost`, `127.0.0.0/8`, `::1`) needs nothing. For any other address, either:
+
+- **Use TLS.** Give this daemon and the peer a sentinel-issued certificate ([peer mTLS](security/PHASE-0-OPERATOR-RUNBOOK.md#step-b-enable-peer-mtls-phase-05)); calls to static peers then use HTTPS. That certificate names only the peer's backend id, so the host in the `--peers` address must be that id, in a form this daemon can resolve. An IP address does not pass the check.
+- **Accept plain HTTP** with `--insecure-peer-http` (`CONTAINARIUM_INSECURE_PEER_HTTP=1`). Tokens and terminal traffic then cross the network unencrypted, so use it only on a network you trust. It applies to every peer of this daemon.
+
+```bash
+containarium daemon --peers backend-b=10.0.0.12:8080 --insecure-peer-http
+```
 
 ## Backend Health
 

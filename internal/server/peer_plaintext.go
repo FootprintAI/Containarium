@@ -15,14 +15,16 @@ import (
 	"github.com/footprintai/containarium/internal/hostport"
 )
 
-// #4051 — secure transport is the default for calls to sentinel-discovered
-// peers. Such a peer is addressed through the sentinel
-// (<sentinel>/peer/<id>), so its scheme is the sentinel URL's scheme, and a
-// plain-http call off this host is refused unless --insecure-peer-http is set.
+// #4051 — secure transport is the default for calls to peers: a plain-http
+// call off this host is refused unless --insecure-peer-http is set.
 //
-// Static --peers entries are not covered: a static peer may have no sentinel
-// to issue it a certificate, and a peer leaf names the backend ID, not the
-// address the entry dials.
+// A sentinel-discovered peer is addressed through the sentinel
+// (<sentinel>/peer/<id>), so its scheme is the sentinel URL's scheme.
+//
+// A static --peers entry (#4869) is called over https once this daemon has its
+// sentinel-issued certificate, and over plain http until then or without a
+// sentinel. A peer leaf names the backend ID, so https needs an entry whose
+// host is that ID.
 
 // insecurePeerOptOut names the plaintext opt-out in every refusal.
 const insecurePeerOptOut = "--insecure-peer-http (CONTAINARIUM_INSECURE_PEER_HTTP=1)"
@@ -30,8 +32,8 @@ const insecurePeerOptOut = "--insecure-peer-http (CONTAINARIUM_INSECURE_PEER_HTT
 // peerClientTimeout is the overall timeout of a peer call.
 const peerClientTimeout = 30 * time.Second
 
-// SetInsecurePeerHTTP accepts plain http to sentinel-discovered peers. Call
-// it before the pool is used.
+// SetInsecurePeerHTTP accepts plain http to peers off this host. Call it
+// before the pool is used.
 func (p *PeerPool) SetInsecurePeerHTTP(allow bool) { p.insecurePeerHTTP.Store(allow) }
 
 // SetInsecurePeerPKIBootstrap accepts fetching the peer certificate and its
@@ -39,7 +41,7 @@ func (p *PeerPool) SetInsecurePeerHTTP(allow bool) { p.insecurePeerHTTP.Store(al
 // BootstrapPKI.
 func (p *PeerPool) SetInsecurePeerPKIBootstrap(allow bool) { p.insecurePKIBootstrap.Store(allow) }
 
-// plaintextRefusal returns why a plain-http call to a discovered peer at addr
+// plaintextRefusal returns why a plain-http call to a peer at addr
 // (host:port, optionally with a path) is refused, or nil when it is allowed:
 // the daemon opted out, or the address is loopback.
 func (p *PeerPool) plaintextRefusal(addr string) error {
@@ -65,6 +67,21 @@ func (g guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	return http.DefaultTransport.RoundTrip(req)
+}
+
+// guardedHTTPClient is the client for a peer called over plain http.
+func (p *PeerPool) guardedHTTPClient() *http.Client {
+	return &http.Client{Timeout: peerClientTimeout, Transport: guardedTransport{pool: p}}
+}
+
+// refusedAsPlaintext reports whether calls to the peer are refused because they
+// would use plain http off this host.
+func (pc *PeerClient) refusedAsPlaintext() bool {
+	if pc.client == nil {
+		return false
+	}
+	g, ok := pc.client.Transport.(guardedTransport)
+	return ok && g.pool.plaintextRefusal(pc.address()) != nil
 }
 
 // sentinelUsesTLS reports whether sentinelURL is an https:// URL.
@@ -174,7 +191,7 @@ func (p *PeerPool) newDiscoveredPeer(id, addr string) *PeerClient {
 		pc.client = p.discoveredPeerHTTPSClient()
 		return pc
 	}
-	pc.client = &http.Client{Timeout: peerClientTimeout, Transport: guardedTransport{pool: p}}
+	pc.client = p.guardedHTTPClient()
 	return pc
 }
 

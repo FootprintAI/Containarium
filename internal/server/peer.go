@@ -194,7 +194,8 @@ func NewPeerPool(localBackendID string, sentinelURL string, staticPeers []string
 		pollInterval:   peerPollInterval,
 	}
 
-	// Add static peers. They start on plain HTTP; BootstrapPKI
+	// Add static peers. They start on plain HTTP, which their client refuses
+	// off this host unless --insecure-peer-http is set (#4869); BootstrapPKI
 	// upgrades them in place once the daemon fetches its cert.
 	// The rules live in ParseStaticPeers. The daemon rejects a bad --peers
 	// at boot, so an error here only reaches other callers; they get no static
@@ -208,9 +209,7 @@ func NewPeerPool(localBackendID string, sentinelURL string, staticPeers []string
 			ID:     sp.ID,
 			Addr:   sp.Addr,
 			static: true,
-			client: &http.Client{
-				Timeout: 30 * time.Second,
-			},
+			client: p.guardedHTTPClient(),
 		}
 	}
 
@@ -722,9 +721,13 @@ func (pc *PeerClient) probeHealth(ctx context.Context) error {
 
 // unhealthyReason is what callers report for a peer they skip because it is
 // not healthy. It names whoever gave that verdict: this daemon's own probe for
-// a static peer, the sentinel for a discovered one.
+// a static peer, the sentinel for a discovered one. A static peer whose calls
+// are refused as plain http is named as such, with the opt-in.
 func (pc *PeerClient) unhealthyReason() string {
 	if pc.static {
+		if pc.refusedAsPlaintext() {
+			return "static peer is not used: calls to it would use plain http off this host, which needs " + insecurePeerOptOut
+		}
 		return "static peer is not passing this daemon's health checks"
 	}
 	return "peer marked unhealthy by sentinel"
