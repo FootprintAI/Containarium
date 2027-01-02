@@ -138,23 +138,21 @@ set. Loopback hops (`localhost`, `127.0.0.0/8`, `::1`) stay plain.
 |---|---|
 | Sentinel to backend (certificates, SSH keys, authz, session shipper) | `--backend-insecure-http` / `CONTAINARIUM_BACKEND_INSECURE_HTTP=1` |
 | Daemon to sentinel, peer-certificate bootstrap and renewal (the response carries the daemon's private key, #4101) | `--insecure-peer-pki-bootstrap` / `CONTAINARIUM_INSECURE_PEER_PKI_BOOTSTRAP=1` |
-| Daemon to sentinel-discovered peers, including the peer terminal | `--insecure-peer-http` / `CONTAINARIUM_INSECURE_PEER_HTTP=1` |
+| Daemon to peers, sentinel-discovered or static `--peers`, including the peer terminal | `--insecure-peer-http` / `CONTAINARIUM_INSECURE_PEER_HTTP=1` |
 | Sentinel console router listener without a certificate | `--console-router-insecure-plaintext` / `CONTAINARIUM_CONSOLE_ROUTER_INSECURE_PLAINTEXT=1` |
 | CLI `--server` without a scheme (now `https://`) | `CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1`, or write `http://` (a command that sends a token also needs the next row) |
 | CLI sending a token to a remote `http://` server (#4400; writing `http://` is not enough) | `CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1` |
 | Web UI endpoint without a scheme (now `https://`) | `localStorage.setItem('containarium.allowPlaintextFallback', '1')`, or write `http://` |
 | Cloud actuation client with an `http://` control plane | `cloud enroll --insecure`, `pool join --cloud-insecure`, or `insecure: true` in `cloud.yaml` |
 
-Two hops are not covered and still run in plaintext unless you configure TLS:
+One hop is not covered and still runs in plaintext unless you configure TLS:
 
-- **Static `--peers`**: such a pool may have no certificate source, and a
-  peer certificate names the backend ID, not the dialed address.
 - **Daemon REST listener**: the daemon terminates no TLS for general
   clients. Put a TLS terminator in front of it and set
   `--rest-tls-terminator`.
 
 `--require-peer-mtls` (`CONTAINARIUM_REQUIRE_PEER_MTLS=1`) is stricter than
-the default and covers static peers too: `Start` fails when peer calls exist
+the default: `Start` fails when peer calls exist
 but mTLS is not active. A standalone daemon (no sentinel, no peers) is
 unaffected.
 

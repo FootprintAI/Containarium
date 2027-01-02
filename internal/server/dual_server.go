@@ -250,7 +250,7 @@ type DualServerConfig struct {
 	// Off by default.
 	RequirePeerMTLS bool
 	// InsecurePeerHTTP (--insecure-peer-http) accepts plain http to
-	// sentinel-discovered peers off this host; refused otherwise (#4051).
+	// peers off this host; refused otherwise (#4051, #4869).
 	InsecurePeerHTTP bool
 	// InsecurePKIBootstrap (--insecure-peer-pki-bootstrap) accepts the
 	// peer-PKI bootstrap over plain http off this host (#4101).

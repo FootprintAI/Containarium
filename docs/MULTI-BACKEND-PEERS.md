@@ -73,6 +73,8 @@ containarium daemon --peers 10.0.0.12:8080                  # keyed by its addre
 containarium daemon --peers backend-b=10.0.0.12:8080        # keyed by an explicit id
 ```
 
+A peer on another host also needs TLS or `--insecure-peer-http`: see [Plain HTTP to a static peer](#plain-http-to-a-static-peer).
+
 An address-only peer is keyed by its address. That is enough to list and forward operations, but not to **move** containers to it: `move --target <id>` takes the peer's key and then requires an incus remote with that same name, and a remote name cannot contain a colon.
 
 To move containers to a static peer, give it an id and register the matching remote on the source host:
@@ -87,14 +89,36 @@ An id is letters, digits, `.`, `_` or `-`, starting with a letter or digit, and 
 
 The daemon refuses to start on a malformed `id=` entry, two peers that share an id, one address listed under two ids, or an id equal to its own backend id. A blank entry (a trailing comma) is ignored, and an entry repeated exactly is collapsed. The port of an `id=` entry must be a number from 1 to 65535. Sentinel discovery never removes a static peer or rewrites its address, even if the sentinel lists the same id.
 
+### Health and what works
+
+The daemon probes each static peer itself, with `GET /health` on the peer's address, at startup and then every 30 seconds. No sentinel is needed, and with one the probe still runs: the sentinel's opinion of a static peer is not used.
+
+- **Healthy**: the peer answered with a daemon health status and has finished starting. The operations under [Operation Routing](#operation-routing) reach it: its boxes are listed with the local ones, and reads, deletes and the other forwarded calls go to it. Forwarded calls carry the caller's token, so the peer must accept tokens issued by this daemon (the same JWT secret).
+- **Down** (no answer within 5 seconds, an error, an answer that is not a daemon's health status, or still starting): the peer is skipped and reported as unreachable with the reason `static peer is not passing this daemon's health checks`. Its boxes are missing from the list, which names the peer as unreachable. An operation that searches the peers for its box, such as start, stop, resize or delete, and does not find it says a backend is unreachable, not that the box does not exist. Get Container does not say so: it can answer not found for a box on a peer that is down.
+- **Refused** (plain HTTP to another host without the opt-in, see [Plain HTTP](#plain-http-to-a-static-peer)): handled as a peer that is down, with a reason that names `--insecure-peer-http`. Nothing is sent to it, not even the probe.
+- **Back**: the next probe that succeeds puts it back in use. No restart is needed.
+
+A static peer has no pool tag, so a create that names only a `pool` is never placed on it. Name the peer with `backend_id` instead.
+
+### Plain HTTP to a static peer
+
+Without sentinel certificates, calls to a static peer, including the caller's token, would use plain HTTP. The daemon refuses that for an address off its own host, as it does for a sentinel-discovered peer. A loopback address (`localhost`, `127.0.0.0/8`, `::1`) needs nothing. For any other address, either:
+
+- **Use TLS.** Give this daemon and the peer a sentinel-issued certificate ([peer mTLS](security/PHASE-0-OPERATOR-RUNBOOK.md#step-b-enable-peer-mtls-phase-05)); calls to static peers then use HTTPS. That certificate names only the peer's backend id, so the host in the `--peers` address must be that id, in a form this daemon can resolve. An IP address does not pass the check.
+- **Accept plain HTTP** with `--insecure-peer-http` (`CONTAINARIUM_INSECURE_PEER_HTTP=1`). Tokens and terminal traffic then cross the network unencrypted, so use it only on a network you trust. It applies to every peer of this daemon.
+
+```bash
+containarium daemon --peers backend-b=10.0.0.12:8080 --insecure-peer-http
+```
+
 ## Backend Health
 
 `ListBackends` (`GET /v1/backends`, `containarium backends list`, the MCP `list_backends` tool) reports `healthy` for every backend and, when it is false, `unhealthy_reason` (#3722). Both come from the same inputs, so `healthy` is true exactly when the reason is `BACKEND_UNHEALTHY_REASON_UNSPECIFIED`.
 
 | Reason | Backend | Meaning | CLI `HEALTH` |
 |---|---|---|---|
-| `NO_RECENT_HEARTBEAT` | peer | The peer was healthy, and the sentinel's health checks no longer pass. `last_seen_at` is when it was last healthy. | `✗ no heartbeat` |
-| `NEVER_SEEN` | peer | The peer has not been healthy since this daemon started tracking it: the sentinel listed it as unhealthy from the start, or it is a static `--peers` entry, which discovery does not update. `last_seen_at` is empty. | `✗ never seen` |
+| `NO_RECENT_HEARTBEAT` | peer | The peer was healthy, and its health checks (the sentinel's, or this daemon's own for a static `--peers` entry) no longer pass. `last_seen_at` is when it was last healthy. | `✗ no heartbeat` |
+| `NEVER_SEEN` | peer | The peer has not been healthy since this daemon started tracking it: the sentinel listed it as unhealthy from the start, or it is a static `--peers` entry that has not passed this daemon's own health check yet. `last_seen_at` is empty. | `✗ never seen` |
 | `DRIVER_ERROR` | local | The Incus liveness probe failed or did not answer within `CONTAINARIUM_LOCAL_HEALTH_TIMEOUT`, and no probe succeeded within the grace window. See [the local health probe](CPU-CAPACITY-ADMISSION.md#the-local-health-probe-on-a-busy-host-2317). | `✗ driver error` |
 
 An unhealthy backend with no reason (a bare `✗` in the CLI) comes from a daemon that predates the field: the reason is unknown.
@@ -107,6 +131,8 @@ All container operations follow the same pattern:
 2. On failure (container not found), search all healthy peers
 3. Forward the request to the peer that owns the container
 
+The peer handles a forwarded get, delete, debug, box-hook read or refresh, start, stop, resize, disk cleanup, collaborator call or terminal itself. It does not ask its own peers or send the request on, so two daemons that list each other do not keep asking each other. A box that only a peer's own peer has is therefore not reached: list that backend as a peer of this daemon too.
+
 ### One user with boxes on two backends
 
 A read and a delete choose the box by the same rule:
@@ -117,7 +143,7 @@ A read and a delete choose the box by the same rule:
 
 When it cannot be told whether a box listed elsewhere is older or newer than the create, a read reports the create, and a delete is refused, with `force` too.
 
-If several backends list a box and none of these decides, a read answers the same one each time, and a delete is refused: nothing is removed, and the error names the backends. This includes one box seen twice, because a peer lists the boxes of its own peers too: backend ids are each daemon's own names, so the daemon cannot prove that two entries are the same box. It holds with a create to compare with as well: a read then takes such an entry for the box of the backend it names, but a delete is refused unless the entry is known to be older than the create. A delete is also refused when:
+If several backends list a box and none of these decides, a read answers the same one each time, and a delete is refused: nothing is removed, and the error names the backends. This includes one box seen twice. A peer answers another daemon with its own boxes only, but a peer on an older version may still list the boxes of its own peers too. Backend ids are each daemon's own names, so the daemon cannot prove that two entries are the same box. It holds with a create to compare with as well: a read then takes such an entry for the box of the backend it names, but a delete is refused unless the entry is known to be older than the create. A delete is also refused when:
 
 - the backend the last create was sent to cannot be reached, and the box another backend lists is not known to be older or newer;
 - another delete was sent to a different backend, and is still running or ended in the last 10 minutes, with no create since. A repeated request must not remove the box that is left. A delete that found no box, or that the peer answered with a client error (4xx, except a timeout), does not count; one that failed in any other way may still have removed the box, and counts. Deletes that name a backend, and those the daemon makes itself, such as an expired TTL, do not count.
@@ -150,6 +176,9 @@ Any other backend being unreachable does not stop a delete. When the delete goes
 | Create Container | POST | `/v1/containers` (target peer by `backend_id`) |
 | Get Container | GET | `/v1/containers/{username}` |
 | Delete Container | DELETE | `/v1/containers/{username}` |
+| Debug Container | GET | `/v1/containers/{username}/debug` |
+| Read Box Hook | GET | `/v1/containers/{username}/box-hook` |
+| Refresh Box Hook | POST | `/v1/containers/{username}/box-hook:refresh` |
 | Start/Stop | POST | `/v1/containers/{username}/start\|stop` |
 | Resize | PUT | `/v1/containers/{username}/resize` |
 | Cleanup Disk | POST | `/v1/containers/{username}/cleanup-disk` |

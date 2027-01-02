@@ -1706,8 +1706,9 @@ func (s *ContainerServer) ListContainers(ctx context.Context, req *pb.ListContai
 	// unreachable_backends so callers can tell "unreachable" from "this
 	// backend genuinely has no containers" instead of both looking like a
 	// bare absence (#1902, sibling of #1901's GetMetrics fix).
+	// Not when a peer is asking: it wants this daemon's boxes only (#4869).
 	var unreachableBackends []*pb.UnreachableBackend
-	if s.peerPool != nil {
+	if s.peerPool != nil && !isPeerFetch(ctx) {
 		authToken := extractAuthToken(ctx)
 		peerContainers, unreachable := s.peerPool.ListContainers(authToken)
 		for i := range peerContainers {
@@ -1867,7 +1868,8 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		// Also read before the lists: a delete applied while they are
 		// fetched forgets the older create, but a list may still name its box.
 		olderBoxes := s.olderBoxBackends(fwdRec)
-		if s.peerPool != nil {
+		// A peer's request is answered from this daemon alone (#4869).
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			ch := s.choosePeerBox(authToken, req.Username, fwdRec, olderBoxes)
 			if ch.box != nil {
@@ -2006,7 +2008,7 @@ const (
 	// that does not choose never reaches a peer.
 	deleteLocalOnly deleteReach = iota
 	// deleteOnAnyBackend is the delete RPC's reach: this daemon's box, else
-	// the peer that holds it.
+	// the peer that holds it. A delete sent by a peer stays here (#4869).
 	deleteOnAnyBackend
 )
 
@@ -2049,6 +2051,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 			return nil, err
 		}
 		if !own {
+			if isPeerFetch(ctx) {
+				return nil, status.Errorf(codes.FailedPrecondition, "nothing was deleted for %q: a delete sent by a peer is not sent on to backend %q", req.Username, req.BackendId)
+			}
 			if err := s.deleteOnNamedPeer(ctx, req); err != nil {
 				return nil, err
 			}
@@ -2067,7 +2072,8 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 	var newer newerPeerDelete
 	checkedPeer := ""
 	_, onK8s := s.k8sBoxes()
-	asksPeers := !onK8s && s.peerPool != nil && reach == deleteOnAnyBackend
+	// A delete sent by a peer is for this daemon's own box (#4869).
+	asksPeers := !onK8s && s.peerPool != nil && reach == deleteOnAnyBackend && !isPeerFetch(ctx)
 	if asksPeers {
 		if checkedPeer = s.newerCreatePeer(req.Username); checkedPeer != "" {
 			if newer, err = s.chooseNewerPeerDelete(ctx, req, fwdRec, olderBoxes, checkedPeer); err != nil {
@@ -2200,7 +2206,7 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		// to a peer since lets it go on (#4847).
 		// Nor does it go on when this daemon could not delete its own box or
 		// could not tell whether it has one: that error is the answer (#4803).
-		if s.peerPool != nil && reach == deleteOnAnyBackend && noInstance && failedCreate == nil && (!createInFlight || newerPeer != "") {
+		if asksPeers && noInstance && failedCreate == nil && (!createInFlight || newerPeer != "") {
 			d, refused := newer.withoutBoxHere, newer.withoutBoxErr
 			switch {
 			case newerPeer == "":
@@ -2831,8 +2837,8 @@ func (s *ContainerServer) StartContainer(ctx context.Context, req *pb.StartConta
 		if c, err := s.manager.StartIfStopped(req.Username); err == nil {
 			alreadyRunning = !c
 		} else {
-			// Try peer
-			if s.peerPool != nil {
+			// Try peer, unless a peer is asking (#4869)
+			if s.peerPool != nil && !isPeerFetch(ctx) {
 				authToken := extractAuthToken(ctx)
 				peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 				if peer == nil && len(unreachablePeers) > 0 {
@@ -2848,7 +2854,7 @@ func (s *ContainerServer) StartContainer(ctx context.Context, req *pb.StartConta
 						"ready_timeout_seconds": req.ReadyTimeoutSeconds,
 						"respect_hold":          req.RespectHold,
 					})
-					respBody, statusCode, fwdErr := peer.ForwardRequest("POST", fmt.Sprintf("/v1/containers/%s/start", req.Username), authToken, body)
+					respBody, statusCode, fwdErr := peer.forwardPeerFetch("POST", fmt.Sprintf("/v1/containers/%s/start", req.Username), authToken, body)
 					if err := peerCallError(peer.ID, "start "+req.Username, statusCode, respBody, fwdErr); err != nil {
 						return nil, err
 					}
@@ -3074,8 +3080,8 @@ func (s *ContainerServer) stopContainer(ctx context.Context, req *pb.StopContain
 			return nil, fmt.Errorf("failed to stop container: %w", err)
 		}
 	} else if c, err := s.manager.StopIfRunning(req.Username, req.Force); err != nil {
-		// Try peer
-		if s.peerPool != nil {
+		// Try peer, unless a peer is asking (#4869)
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 			if peer == nil && len(unreachablePeers) > 0 {
@@ -3086,7 +3092,7 @@ func (s *ContainerServer) stopContainer(ctx context.Context, req *pb.StopContain
 			}
 			if peer != nil {
 				body, _ := json.Marshal(map[string]bool{"force": req.Force, "hold": req.Hold})
-				respBody, statusCode, fwdErr := peer.ForwardRequest("POST", fmt.Sprintf("/v1/containers/%s/stop", req.Username), authToken, body)
+				respBody, statusCode, fwdErr := peer.forwardPeerFetch("POST", fmt.Sprintf("/v1/containers/%s/stop", req.Username), authToken, body)
 				if err := peerCallError(peer.ID, "stop "+req.Username, statusCode, respBody, fwdErr); err != nil {
 					return nil, err
 				}
@@ -3293,8 +3299,8 @@ func (s *ContainerServer) ResizeContainer(ctx context.Context, req *pb.ResizeCon
 
 	// Perform resize — try local first, then peer
 	if err := s.manager.Resize(containerName, req.Cpu, req.Memory, req.Disk, false); err != nil {
-		// Container not found locally — check peers
-		if s.peerPool != nil {
+		// Container not found locally — check peers, unless a peer is asking (#4869)
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			log.Printf("[resize] container %q not local, searching peers (token len=%d)", containerName, len(authToken))
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
@@ -3314,7 +3320,7 @@ func (s *ContainerServer) ResizeContainer(ctx context.Context, req *pb.ResizeCon
 					"memoryRequest": req.MemoryRequest,
 					"cpuRequest":    req.CpuRequest,
 				})
-				respBody, statusCode, fwdErr := peer.ForwardRequest("PUT", fmt.Sprintf("/v1/containers/%s/resize", req.Username), authToken, body)
+				respBody, statusCode, fwdErr := peer.forwardPeerFetch("PUT", fmt.Sprintf("/v1/containers/%s/resize", req.Username), authToken, body)
 				if fwdErr != nil {
 					return nil, fmt.Errorf("failed to resize container on peer %s: %w", peer.ID, fwdErr)
 				}
@@ -3361,8 +3367,8 @@ func (s *ContainerServer) CleanupDisk(ctx context.Context, req *pb.CleanupDiskRe
 
 	message, freedBytes, err := s.manager.CleanupDisk(req.Username)
 	if err != nil {
-		// Try peer
-		if s.peerPool != nil {
+		// Try peer, unless a peer is asking (#4869)
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 			if peer == nil && len(unreachablePeers) > 0 {
@@ -3373,7 +3379,7 @@ func (s *ContainerServer) CleanupDisk(ctx context.Context, req *pb.CleanupDiskRe
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
-				respBody, statusCode, fwdErr := peer.ForwardRequest("POST", fmt.Sprintf("/v1/containers/%s/cleanup-disk", req.Username), authToken, nil)
+				respBody, statusCode, fwdErr := peer.forwardPeerFetch("POST", fmt.Sprintf("/v1/containers/%s/cleanup-disk", req.Username), authToken, nil)
 				if fwdErr != nil {
 					return nil, fmt.Errorf("failed to cleanup disk on peer %s: %w", peer.ID, fwdErr)
 				}
@@ -4097,8 +4103,10 @@ func (s *ContainerServer) GetMetrics(ctx context.Context, req *pb.GetMetricsRequ
 		// Get metrics for a specific container — try local first, then peers
 		metrics, err := s.manager.GetMetrics(req.Username)
 		if err != nil {
-			// Not found locally — try peers
-			if s.peerPool != nil {
+			// Not found locally — try peers. Not when a peer is asking: two
+			// daemons that both list the box would ask each other without
+			// end (#4869).
+			if s.peerPool != nil && !isPeerFetch(ctx) {
 				authToken := extractAuthToken(ctx)
 				peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 				if peer != nil {
@@ -4141,13 +4149,14 @@ func (s *ContainerServer) GetMetrics(ctx context.Context, req *pb.GetMetricsRequ
 		// contributes zero entries to `metrics` — that's reported separately
 		// in `unreachable_backends` so callers can tell "unreachable" from
 		// "genuinely idle/no usage" instead of rendering both as blank (#1901).
-		if s.peerPool != nil {
+		// Not when a peer is asking: it wants this daemon's metrics only (#4869).
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			for _, peer := range s.peerPool.Peers() {
 				if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
 					unreachableBackends = append(unreachableBackends, &pb.UnreachableBackend{
 						BackendId: peer.ID,
-						Reason:    "peer marked unhealthy by sentinel",
+						Reason:    peer.unhealthyReason(),
 					})
 					continue
 				}
@@ -4711,36 +4720,41 @@ func (s *ContainerServer) GetSystemInfo(ctx context.Context, req *pb.GetSystemIn
 		})
 	}
 
-	// Fetch system info from all healthy peers
-	var peerInfos []*pb.SystemInfo
-	if s.peerPool != nil {
-		authToken := extractAuthToken(ctx)
-		for _, peer := range s.peerPool.Peers() {
-			if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
-				continue
-			}
-			body, err := peer.ForwardGetSystemInfo(authToken)
-			if err != nil {
-				log.Printf("[system-info] peer %s: %v", peer.ID, err)
-				continue
-			}
-			// Use protojson to handle enum string values from gRPC-gateway JSON
-			var peerResp pb.GetSystemInfoResponse
-			if err := protojson.Unmarshal(body, &peerResp); err != nil {
-				log.Printf("[system-info] peer %s parse error: %v", peer.ID, err)
-				continue
-			}
-			if peerResp.Info != nil {
-				peerResp.Info.BackendId = peer.ID
-				peerInfos = append(peerInfos, peerResp.Info)
-			}
-		}
-	}
-
 	return &pb.GetSystemInfoResponse{
 		Info:  info,
-		Peers: peerInfos,
+		Peers: s.peerSystemInfos(ctx),
 	}, nil
+}
+
+// peerSystemInfos is the system info of every healthy peer. None when a peer is
+// asking: it wants this daemon's own info only (#4869).
+func (s *ContainerServer) peerSystemInfos(ctx context.Context) []*pb.SystemInfo {
+	if s.peerPool == nil || isPeerFetch(ctx) {
+		return nil
+	}
+	var peerInfos []*pb.SystemInfo
+	authToken := extractAuthToken(ctx)
+	for _, peer := range s.peerPool.Peers() {
+		if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
+			continue
+		}
+		body, err := peer.ForwardGetSystemInfo(authToken)
+		if err != nil {
+			log.Printf("[system-info] peer %s: %v", peer.ID, err)
+			continue
+		}
+		// Use protojson to handle enum string values from gRPC-gateway JSON
+		var peerResp pb.GetSystemInfoResponse
+		if err := protojson.Unmarshal(body, &peerResp); err != nil {
+			log.Printf("[system-info] peer %s parse error: %v", peer.ID, err)
+			continue
+		}
+		if peerResp.Info != nil {
+			peerResp.Info.BackendId = peer.ID
+			peerInfos = append(peerInfos, peerResp.Info)
+		}
+	}
+	return peerInfos
 }
 
 // ListBackends returns the fleet topology — the local daemon plus any
@@ -6414,8 +6428,8 @@ func (s *ContainerServer) AddCollaborator(ctx context.Context, req *pb.AddCollab
 
 	collabMgr := s.loadCollaboratorManager()
 	if collabMgr == nil {
-		// No local collaborator manager — try peer
-		if s.peerPool != nil {
+		// No local collaborator manager — try peer, unless a peer is asking (#4869)
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.OwnerUsername, authToken)
 			if peer == nil && len(unreachablePeers) > 0 {
@@ -6434,7 +6448,7 @@ func (s *ContainerServer) AddCollaborator(ctx context.Context, req *pb.AddCollab
 					"grant_sudo":              req.GrantSudo,
 					"grant_container_runtime": req.GrantContainerRuntime,
 				})
-				respBody, statusCode, fwdErr := peer.ForwardRequest("POST", fmt.Sprintf("/v1/containers/%s/collaborators", req.OwnerUsername), authToken, body)
+				respBody, statusCode, fwdErr := peer.forwardPeerFetch("POST", fmt.Sprintf("/v1/containers/%s/collaborators", req.OwnerUsername), authToken, body)
 				if fwdErr != nil {
 					return nil, fmt.Errorf("failed to add collaborator on peer %s: %w", peer.ID, fwdErr)
 				}
@@ -6491,8 +6505,8 @@ func (s *ContainerServer) RemoveCollaborator(ctx context.Context, req *pb.Remove
 
 	collabMgr := s.loadCollaboratorManager()
 	if collabMgr == nil {
-		// No local collaborator manager — try peer
-		if s.peerPool != nil {
+		// No local collaborator manager — try peer, unless a peer is asking (#4869)
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.OwnerUsername, authToken)
 			if peer == nil && len(unreachablePeers) > 0 {
@@ -6502,7 +6516,7 @@ func (s *ContainerServer) RemoveCollaborator(ctx context.Context, req *pb.Remove
 					req.OwnerUsername, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
-				_, statusCode, fwdErr := peer.ForwardRequest("DELETE", fmt.Sprintf("/v1/containers/%s/collaborators/%s", req.OwnerUsername, req.CollaboratorUsername), authToken, nil)
+				_, statusCode, fwdErr := peer.forwardPeerFetch("DELETE", fmt.Sprintf("/v1/containers/%s/collaborators/%s", req.OwnerUsername, req.CollaboratorUsername), authToken, nil)
 				if fwdErr != nil {
 					return nil, fmt.Errorf("failed to remove collaborator on peer %s: %w", peer.ID, fwdErr)
 				}
@@ -6540,8 +6554,8 @@ func (s *ContainerServer) ListCollaborators(ctx context.Context, req *pb.ListCol
 
 	collabMgr := s.loadCollaboratorManager()
 	if collabMgr == nil {
-		// No local collaborator manager — try peer
-		if s.peerPool != nil {
+		// No local collaborator manager — try peer, unless a peer is asking (#4869)
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.OwnerUsername, authToken)
 			if peer == nil && len(unreachablePeers) > 0 {
@@ -6551,7 +6565,7 @@ func (s *ContainerServer) ListCollaborators(ctx context.Context, req *pb.ListCol
 					req.OwnerUsername, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
-				respBody, statusCode, fwdErr := peer.ForwardRequest("GET", fmt.Sprintf("/v1/containers/%s/collaborators", req.OwnerUsername), authToken, nil)
+				respBody, statusCode, fwdErr := peer.forwardPeerFetch("GET", fmt.Sprintf("/v1/containers/%s/collaborators", req.OwnerUsername), authToken, nil)
 				if fwdErr != nil {
 					return nil, fmt.Errorf("failed to list collaborators on peer %s: %w", peer.ID, fwdErr)
 				}

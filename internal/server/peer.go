@@ -31,6 +31,7 @@ import (
 	"github.com/footprintai/containarium/pkg/core/box"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -58,8 +59,11 @@ type PeerClient struct {
 
 	// static marks a peer added from --peers rather than found through the
 	// sentinel. Discovery neither removes a static peer nor rewrites its
-	// address, whatever its key looks like.
+	// address, whatever its key looks like; probeStaticPeers sets its health.
 	static bool
+	// probed is set once a static peer has been probed, so a peer that is down
+	// from the start is logged once.
+	probed bool
 	// shadowWarned limits the "sentinel lists a static peer's id" log line to
 	// once per peer instead of once per discovery tick.
 	shadowWarned bool
@@ -124,7 +128,8 @@ type PeerPool struct {
 	sentinelURL    string
 	pool           string // if non-empty, only peers tagged with this pool are discovered
 	discoveryStop  chan struct{}
-	localBackendID string // this daemon's backend ID
+	pollInterval   time.Duration // peerPollInterval, shortened by tests
+	localBackendID string        // this daemon's backend ID
 
 	// pki holds the daemon's leaf cert + pinned peer-CA for Phase
 	// 0.5 HTTPS peer-to-peer. Nil when no CA is configured —
@@ -186,9 +191,11 @@ func NewPeerPool(localBackendID string, sentinelURL string, staticPeers []string
 		sentinelURL:    sentinelURL,
 		pool:           pool,
 		localBackendID: localBackendID,
+		pollInterval:   peerPollInterval,
 	}
 
-	// Add static peers. They start on plain HTTP; BootstrapPKI
+	// Add static peers. They start on plain HTTP, which their client refuses
+	// off this host unless --insecure-peer-http is set (#4869); BootstrapPKI
 	// upgrades them in place once the daemon fetches its cert.
 	// The rules live in ParseStaticPeers. The daemon rejects a bad --peers
 	// at boot, so an error here only reaches other callers; they get no static
@@ -202,9 +209,7 @@ func NewPeerPool(localBackendID string, sentinelURL string, staticPeers []string
 			ID:     sp.ID,
 			Addr:   sp.Addr,
 			static: true,
-			client: &http.Client{
-				Timeout: 30 * time.Second,
-			},
+			client: p.guardedHTTPClient(),
 		}
 	}
 
@@ -371,7 +376,7 @@ func (pc *PeerClient) withPKI(pki *peerPKI) *PeerClient {
 	return &PeerClient{
 		ID: pc.ID, Addr: pc.address(), Pool: pc.Pool, Healthy: pc.Healthy,
 		Cordoned: pc.Cordoned, CordonReason: pc.CordonReason, LastSeenAt: pc.LastSeenAt,
-		static: pc.static, shadowWarned: pc.shadowWarned,
+		static: pc.static, probed: pc.probed, shadowWarned: pc.shadowWarned,
 		CachedHostname: pc.CachedHostname, CachedOS: pc.CachedOS,
 		CachedVersion: pc.CachedVersion, CachedContainerCount: pc.CachedContainerCount,
 		CachedPhysicalCores: pc.CachedPhysicalCores, CachedCommittedCores: pc.CachedCommittedCores,
@@ -598,32 +603,134 @@ func (p *PeerPool) maybeRenewCert(ctx context.Context) error {
 	return nil
 }
 
-// StartDiscovery starts background auto-discovery of peers from the sentinel.
+// peerPollInterval is how often the sentinel is asked for its peers and how
+// often each static peer is probed.
+const peerPollInterval = 30 * time.Second
+
+// staticProbeTimeout bounds one health probe of a static peer.
+const staticProbeTimeout = 5 * time.Second
+
+// StartDiscovery starts background auto-discovery of peers from the sentinel,
+// when there is one, and the health probe of the static peers, which needs no
+// sentinel (#4869). The two run separately, so a sentinel that does not answer
+// does not hold up the probe.
 func (p *PeerPool) StartDiscovery(ctx context.Context) {
+	p.discoveryStop = make(chan struct{})
+	if p.hasStaticPeers() {
+		go p.poll(ctx, func() { p.probeStaticPeers(ctx) })
+	}
 	if p.sentinelURL == "" {
 		return
 	}
-
-	p.discoveryStop = make(chan struct{})
-	go func() {
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-
-		// Initial discovery
-		p.discover()
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-p.discoveryStop:
-				return
-			case <-ticker.C:
-				p.discover()
-			}
-		}
-	}()
+	go p.poll(ctx, p.discover)
 	log.Printf("[peers] auto-discovery started (sentinel: %s)", p.sentinelURL)
+}
+
+// poll runs fn now and then on every tick until ctx or discovery ends.
+func (p *PeerPool) poll(ctx context.Context, fn func()) {
+	ticker := time.NewTicker(p.pollInterval)
+	defer ticker.Stop()
+	for {
+		fn()
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.discoveryStop:
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (p *PeerPool) hasStaticPeers() bool {
+	return slices.ContainsFunc(p.Peers(), func(pc *PeerClient) bool { return pc.static })
+}
+
+// probeStaticPeers asks every static peer for its health, in parallel, and
+// records the answers. Discovery never sets the health of a static peer, so
+// this is the only thing that does.
+func (p *PeerPool) probeStaticPeers(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, peer := range p.Peers() {
+		if !peer.static {
+			continue
+		}
+		wg.Add(1)
+		go func(pc *PeerClient) {
+			defer wg.Done()
+			err := pc.probeHealth(ctx)
+			if ctx.Err() != nil {
+				return // shutting down: says nothing about the peer
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.peers[pc.ID] != pc {
+				// BootstrapPKI replaced the entry during the probe, so this
+				// answer is about the old transport. The next tick decides.
+				return
+			}
+			healthy := err == nil
+			switch {
+			case healthy && !pc.Healthy:
+				log.Printf("[peers] static peer %s is healthy", pc.ID)
+			case !healthy && (pc.Healthy || !pc.probed):
+				log.Printf("[peers] static peer %s is unreachable: %v", pc.ID, err)
+			}
+			pc.Healthy, pc.probed = healthy, true
+			if healthy {
+				pc.LastSeenAt = time.Now()
+			}
+		}(peer)
+	}
+	wg.Wait()
+}
+
+// probeHealth returns nil when the peer's daemon answers GET /health and has
+// finished starting. It goes through the client and scheme that forwarded
+// calls use, so a peer that passes is one they can reach. A degraded daemon
+// passes: it still serves its boxes. One that is still starting does not: it
+// answers every other route with 503. Nor does JSON without a status a daemon
+// sends (gateway's healthStatus): something else is answering there.
+func (pc *PeerClient) probeHealth(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, staticProbeTimeout)
+	defer cancel()
+	body, code, err := pc.ForwardRequestCtx(ctx, http.MethodGet, "/health", "", nil)
+	if err != nil {
+		return err
+	}
+	if code != http.StatusOK {
+		return fmt.Errorf("health check returned status %d", code)
+	}
+	var health struct {
+		Status   string `json:"status"`
+		Starting bool   `json:"starting"`
+	}
+	if err := json.Unmarshal(body, &health); err != nil {
+		return fmt.Errorf("parse health check: %w", err)
+	}
+	if health.Starting {
+		return errors.New("daemon is still starting")
+	}
+	switch health.Status {
+	case "healthy", "degraded":
+		return nil
+	default:
+		return fmt.Errorf("health check returned unrecognized status %q", health.Status)
+	}
+}
+
+// unhealthyReason is what callers report for a peer they skip because it is
+// not healthy. It names whoever gave that verdict: this daemon's own probe for
+// a static peer, the sentinel for a discovered one. A static peer whose calls
+// are refused as plain http is named as such, with the opt-in.
+func (pc *PeerClient) unhealthyReason() string {
+	if pc.static {
+		if pc.refusedAsPlaintext() {
+			return "static peer is not used: calls to it would use plain http off this host, which needs " + insecurePeerOptOut
+		}
+		return "static peer is not passing this daemon's health checks"
+	}
+	return "peer marked unhealthy by sentinel"
 }
 
 // loadSentinelHMACSecret returns the sentinel-shared HMAC secret
@@ -941,7 +1048,7 @@ func (p *PeerPool) LocalPool() string {
 }
 
 // HealthOf returns peer's health and last-seen time as one coherent pair,
-// read under the pool lock that discovery writes them under (#3837). Peers()
+// read under the pool lock that discovery and the static peer probe write them under (#3837). Peers()
 // and Get() hand out the live *PeerClient, so reading peer.Healthy or
 // peer.LastSeenAt directly after they return races with discovery; callers
 // use this instead. A nil peer is unhealthy and never seen.
@@ -1021,11 +1128,16 @@ func (p *PeerPool) Get(id string) *PeerClient {
 type UnreachablePeer struct {
 	BackendID string
 	Reason    string
+
+	// AnsweredStatus is the HTTP status of a peer that answered
+	// FindContainerPeer's list with a server error, or 0 when the peer gave
+	// no answer.
+	AnsweredStatus int
 }
 
 // ListContainers fans out to all healthy peers and returns the merged
 // container list, plus any peer that couldn't be reached this call
-// (unhealthy per the sentinel, or a failed/errored fetch) so a caller can
+// (unhealthy, or a failed/errored fetch) so a caller can
 // tell "this backend is unreachable right now" from "this backend has no
 // containers" instead of the two looking identical (#1902).
 // Each container gets a backend_id field set to the peer's ID.
@@ -1055,7 +1167,7 @@ func (p *PeerPool) listContainersExcept(ctx context.Context, authToken, skipID s
 		if healthy, _ := p.HealthOf(peer); !healthy {
 			unreachable = append(unreachable, UnreachablePeer{
 				BackendID: peer.ID,
-				Reason:    "peer marked unhealthy by sentinel",
+				Reason:    peer.unhealthyReason(),
 			})
 			continue
 		}
@@ -1092,6 +1204,23 @@ func (p *PeerPool) listContainersExcept(ctx context.Context, authToken, skipID s
 	return all, unreachable
 }
 
+// peerFetchMDKey marks a request that a daemon sends to its peer about the
+// peer's own data: a list, metrics, system info or ClamAV read, or a call for a
+// box the peer has, such as a get, debug, start, stop or delete. The peer handles
+// it alone: peers that list each other would otherwise ask each other without
+// end (#4869). Any caller can send it, so it may only narrow what a request
+// reaches and never grants access.
+const peerFetchMDKey = "x-containarium-peer-fetch"
+
+// peerFetchHeader is the HTTP header the peer's gateway turns into
+// peerFetchMDKey.
+const peerFetchHeader = "Grpc-Metadata-X-Containarium-Peer-Fetch"
+
+// isPeerFetch reports whether the request carries the peer-fetch marker.
+func isPeerFetch(ctx context.Context) bool {
+	return len(metadata.ValueFromIncomingContext(ctx, peerFetchMDKey)) > 0
+}
+
 // fetchContainers fetches containers from a single peer.
 //
 // The status is not checked: a JSON error body reads as an empty list. Terminal
@@ -1117,6 +1246,7 @@ func (pc *PeerClient) fetchContainersStatus(ctx context.Context, authToken strin
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
+	req.Header.Set(peerFetchHeader, "1")
 
 	asked := time.Now()
 	resp, err := pc.client.Do(req)
@@ -1320,19 +1450,40 @@ func (pc *PeerClient) ForwardCreateContainer(authToken string, pbReq *pb.CreateC
 // ForwardRequest forwards an arbitrary HTTP request to the peer and returns the response body.
 // GET requests use a 5s timeout to avoid blocking the UI; POST/PUT use 30s for mutations.
 func (pc *PeerClient) ForwardRequest(method, path, authToken string, body []byte) ([]byte, int, error) {
+	return pc.forwardRequest(method, path, authToken, body, nil)
+}
+
+// forwardRequest is ForwardRequest with extra request headers.
+func (pc *PeerClient) forwardRequest(method, path, authToken string, body []byte, header http.Header) ([]byte, int, error) {
 	timeout := 5 * time.Second
 	if method != "GET" {
 		timeout = 30 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return pc.ForwardRequestCtx(ctx, method, path, authToken, body)
+	return pc.forwardRequestCtx(ctx, method, path, authToken, body, header)
+}
+
+// forwardPeerFetch is ForwardRequest with the peer-fetch marker: the peer
+// handles the request alone and does not ask its own peers.
+func (pc *PeerClient) forwardPeerFetch(method, path, authToken string, body []byte) ([]byte, int, error) {
+	return pc.forwardRequest(method, path, authToken, body, http.Header{peerFetchHeader: {"1"}})
+}
+
+// forwardPeerFetchCtx is forwardPeerFetch with a caller-supplied context.
+func (pc *PeerClient) forwardPeerFetchCtx(ctx context.Context, method, path, authToken string, body []byte) ([]byte, int, error) {
+	return pc.forwardRequestCtx(ctx, method, path, authToken, body, http.Header{peerFetchHeader: {"1"}})
 }
 
 // ForwardRequestCtx is ForwardRequest with a caller-supplied context, so a
 // caller with its own (shorter) budget can cancel the in-flight request
 // instead of leaving it running to the fixed default timeout.
 func (pc *PeerClient) ForwardRequestCtx(ctx context.Context, method, path, authToken string, body []byte) ([]byte, int, error) {
+	return pc.forwardRequestCtx(ctx, method, path, authToken, body, nil)
+}
+
+// forwardRequestCtx is ForwardRequestCtx with extra request headers.
+func (pc *PeerClient) forwardRequestCtx(ctx context.Context, method, path, authToken string, body []byte, header http.Header) ([]byte, int, error) {
 	url := fmt.Sprintf("%s://%s%s", pc.urlScheme(), pc.address(), path)
 
 	var bodyReader io.Reader
@@ -1343,6 +1494,9 @@ func (pc *PeerClient) ForwardRequestCtx(ctx context.Context, method, path, authT
 	req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
 	if err != nil {
 		return nil, 0, err
+	}
+	for name, values := range header {
+		req.Header[name] = values
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -1380,7 +1534,7 @@ func (pc *PeerClient) longRunning() *PeerClient {
 	lc.Timeout = 0
 	// Not a copy of *pc: the struct holds a mutex (cachedMu), and a copy
 	// would read the Cached* fields a refresh goroutine may be writing.
-	// ForwardRequestCtx needs only these three.
+	// forwardRequestCtx needs only these three.
 	return &PeerClient{ID: pc.ID, Addr: pc.address(), scheme: pc.scheme, client: &lc}
 }
 
@@ -1392,12 +1546,15 @@ func (pc *PeerClient) longRunning() *PeerClient {
 // the HTTP client's overall 30 s timeout is lifted for this call (the context,
 // not the client, bounds it), and the body is marshalled rather than formatted
 // by hand so a name cannot break or inject into the JSON.
+//
+// It carries the peer-fetch marker: the peer does not send it on (#4869).
 func (pc *PeerClient) ForwardInstallClamav(ctx context.Context, authToken, containerName string) (*pb.InstallClamavResponse, error) {
 	payload, err := json.Marshal(map[string]string{"container_name": containerName})
 	if err != nil {
 		return nil, err
 	}
-	body, status, err := pc.longRunning().ForwardRequestCtx(ctx, "POST", "/v1/security/clamav-install", authToken, payload)
+	header := http.Header{peerFetchHeader: {"1"}}
+	body, status, err := pc.longRunning().forwardRequestCtx(ctx, "POST", "/v1/security/clamav-install", authToken, payload, header)
 	if err != nil {
 		return nil, fmt.Errorf("forward install to %s: %w", pc.ID, err)
 	}
@@ -1414,14 +1571,15 @@ func (pc *PeerClient) ForwardInstallClamav(ctx context.Context, authToken, conta
 	return &resp, nil
 }
 
-// ForwardGetMetrics fetches container metrics from a peer.
+// ForwardGetMetrics fetches container metrics from a peer: one user's, or with
+// an empty username those of all the peer's own containers.
 // Returns raw JSON response body for the caller to merge.
 func (pc *PeerClient) ForwardGetMetrics(authToken string, username string) ([]byte, error) {
 	path := "/v1/metrics"
 	if username != "" {
 		path = fmt.Sprintf("/v1/metrics/%s", username)
 	}
-	body, status, err := pc.ForwardRequest("GET", path, authToken, nil)
+	body, status, err := pc.forwardPeerFetch("GET", path, authToken, nil)
 	if err != nil {
 		return nil, fmt.Errorf("forward metrics to %s: %w", pc.ID, err)
 	}
@@ -1432,9 +1590,10 @@ func (pc *PeerClient) ForwardGetMetrics(authToken string, username string) ([]by
 }
 
 // ForwardDebugContainer fetches a debug diagnostic for a container from a peer.
+// It carries the peer-fetch marker: the peer does not send it on (#4869).
 func (pc *PeerClient) ForwardDebugContainer(authToken string, username string) ([]byte, error) {
 	path := fmt.Sprintf("/v1/containers/%s/debug", username)
-	body, status, err := pc.ForwardRequest("GET", path, authToken, nil)
+	body, status, err := pc.forwardPeerFetch("GET", path, authToken, nil)
 	if err != nil {
 		return nil, fmt.Errorf("forward debug to %s: %w", pc.ID, err)
 	}
@@ -1501,7 +1660,7 @@ func (pc *PeerClient) refreshCachedInfo() {
 	// Version is not in system info — peers report it separately or we skip it
 }
 
-// ForwardGetSystemInfo fetches system info from a peer.
+// ForwardGetSystemInfo fetches a peer's own system info, without its peers'.
 func (pc *PeerClient) ForwardGetSystemInfo(authToken string) ([]byte, error) {
 	return pc.ForwardGetSystemInfoCtx(context.Background(), authToken)
 }
@@ -1511,7 +1670,8 @@ func (pc *PeerClient) ForwardGetSystemInfo(authToken string) ([]byte, error) {
 func (pc *PeerClient) ForwardGetSystemInfoCtx(ctx context.Context, authToken string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	body, status, err := pc.ForwardRequestCtx(ctx, "GET", "/v1/system/info", authToken, nil)
+	header := http.Header{peerFetchHeader: {"1"}}
+	body, status, err := pc.forwardRequestCtx(ctx, "GET", "/v1/system/info", authToken, nil, header)
 	if err != nil {
 		return nil, fmt.Errorf("forward system-info to %s: %w", pc.ID, err)
 	}
@@ -1523,7 +1683,7 @@ func (pc *PeerClient) ForwardGetSystemInfoCtx(ctx context.Context, authToken str
 
 // ForwardSecuritySummary fetches security summary from a peer.
 func (pc *PeerClient) ForwardSecuritySummary(authToken string) ([]byte, error) {
-	body, status, err := pc.ForwardRequest("GET", "/v1/security/clamav-summary", authToken, nil)
+	body, status, err := pc.forwardPeerFetch("GET", "/v1/security/clamav-summary", authToken, nil)
 	if err != nil {
 		return nil, fmt.Errorf("forward security summary to %s: %w", pc.ID, err)
 	}
@@ -1539,7 +1699,7 @@ func (pc *PeerClient) ForwardSecurityReports(authToken string, queryParams strin
 	if queryParams != "" {
 		path = path + "?" + queryParams
 	}
-	body, status, err := pc.ForwardRequest("GET", path, authToken, nil)
+	body, status, err := pc.forwardPeerFetch("GET", path, authToken, nil)
 	if err != nil {
 		return nil, fmt.Errorf("forward security reports to %s: %w", pc.ID, err)
 	}
@@ -1551,7 +1711,7 @@ func (pc *PeerClient) ForwardSecurityReports(authToken string, queryParams strin
 
 // ForwardScanStatus fetches scan job status from a peer.
 func (pc *PeerClient) ForwardScanStatus(authToken string) ([]byte, error) {
-	body, status, err := pc.ForwardRequest("GET", "/v1/security/scan-status", authToken, nil)
+	body, status, err := pc.forwardPeerFetch("GET", "/v1/security/scan-status", authToken, nil)
 	if err != nil {
 		return nil, fmt.Errorf("forward scan status to %s: %w", pc.ID, err)
 	}
@@ -1561,13 +1721,14 @@ func (pc *PeerClient) ForwardScanStatus(authToken string) ([]byte, error) {
 	return body, nil
 }
 
-// ForwardTriggerScan triggers a ClamAV scan on a peer.
+// ForwardTriggerScan triggers a ClamAV scan on a peer, which does not send it
+// on (#4869).
 func (pc *PeerClient) ForwardTriggerScan(authToken string, containerName string) ([]byte, error) {
 	payload := []byte(`{}`)
 	if containerName != "" {
 		payload = []byte(fmt.Sprintf(`{"container_name":"%s"}`, containerName))
 	}
-	body, status, err := pc.ForwardRequest("POST", "/v1/security/clamav-scan", authToken, payload)
+	body, status, err := pc.forwardPeerFetch("POST", "/v1/security/clamav-scan", authToken, payload)
 	if err != nil {
 		return nil, fmt.Errorf("forward trigger scan to %s: %w", pc.ID, err)
 	}
@@ -1602,7 +1763,7 @@ func listedBoxIsOf(b *incus.ContainerInfo, username string) bool {
 // FindContainerPeer searches all peers for a container by username.
 // Returns the peer that has it, or nil if not found on any *reachable*
 // peer — paired with the peers that were skipped during the search
-// (unhealthy per the sentinel, or a failed fetch). A nil peer with a
+// (unhealthy, a failed fetch, or a 5xx answer). A nil peer with a
 // non-empty unreachable list means "might be on one of these, we
 // couldn't check" — a caller must not treat that the same as a
 // definitive "not found on any peer" (#1905, same anti-pattern as
@@ -1616,16 +1777,24 @@ func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, 
 			log.Printf("[FindContainerPeer] skipping unhealthy peer %s", peer.ID)
 			unreachable = append(unreachable, UnreachablePeer{
 				BackendID: peer.ID,
-				Reason:    "peer marked unhealthy by sentinel",
+				Reason:    peer.unhealthyReason(),
 			})
 			continue
 		}
-		containers, err := peer.fetchContainers(authToken)
+		containers, code, err := peer.fetchContainersStatus(authToken)
+		// A 4xx still reads as an empty list; see fetchContainers for why a
+		// peer that answers 401 must not count as unreachable.
+		answered := 0
+		if err == nil && code >= http.StatusInternalServerError {
+			answered = code
+			err = fmt.Errorf("answered with status %d", code)
+		}
 		if err != nil {
-			log.Printf("[FindContainerPeer] peer %s fetchContainers failed: %v", peer.ID, err)
+			log.Printf("[FindContainerPeer] peer %s container list failed: %v", peer.ID, err)
 			unreachable = append(unreachable, UnreachablePeer{
-				BackendID: peer.ID,
-				Reason:    fmt.Sprintf("peer fetch failed: %v", err),
+				BackendID:      peer.ID,
+				Reason:         fmt.Sprintf("peer fetch failed: %v", err),
+				AnsweredStatus: answered,
 			})
 			continue
 		}
@@ -1690,13 +1859,21 @@ func isDiscoveredPeer(id string) bool {
 
 // PeerTerminalURL implements gateway.PeerTerminalProxy.
 // It checks if a container lives on a peer and returns the WebSocket URL for its terminal.
-// Returns ("", nil) if the container is not on any peer (i.e., it's local).
+// Returns ("", nil) if no peer lists the container (i.e., it's left to this
+// daemon). A peer that answered its list with an error does not change that; a
+// peer that gave no answer is an error.
 func (pp *PeerPool) PeerTerminalURL(username, authToken string) (string, error) {
 	peer, unreachable := pp.FindContainerPeer(username, authToken)
 	if peer == nil {
-		if len(unreachable) > 0 {
+		var silent []UnreachablePeer
+		for _, u := range unreachable {
+			if u.AnsweredStatus == 0 {
+				silent = append(silent, u)
+			}
+		}
+		if len(silent) > 0 {
 			return "", fmt.Errorf("cannot open terminal for %q: %d backend(s) unreachable (%s)",
-				username, len(unreachable), unreachable[0].Reason)
+				username, len(silent), silent[0].Reason)
 		}
 		return "", nil
 	}

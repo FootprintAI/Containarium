@@ -221,10 +221,11 @@ func (s *ContainerServer) olderThanCreate(rec *forwardedCreation, atLoad []strin
 // (#4879). The record is dropped once the peer no longer has the box, or the box
 // has settled and no older one is known; a failed create keeps it, so every poll
 // reads the cause. besideOlder says that an older one is or may be listed: its
-// creation time can be all that tells (#4825).
+// creation time can be all that tells (#4825). A peer's request is about this
+// daemon's own box, so for one it returns a nil box and "" (#4869).
 func (s *ContainerServer) forwardedCreationState(ctx context.Context, username string, besideOlder bool) (c *pb.Container, unanswered string) {
 	rec := s.loadForwardedCreation(username)
-	if rec == nil || s.peerPool == nil {
+	if rec == nil || s.peerPool == nil || isPeerFetch(ctx) {
 		return nil, ""
 	}
 	c, gone := s.askForwardedCreation(ctx, username, rec)
@@ -253,7 +254,8 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 
 // askForwardedCreation reads username's box from the peer rec's create went to.
 // gone says that peer has no such box; a nil box without it, that the peer gave
-// no usable answer. The record is not changed.
+// no usable answer. The record is not changed. The read carries the peer-fetch
+// marker, so that peer answers for itself only (#4869).
 func (s *ContainerServer) askForwardedCreation(ctx context.Context, username string, rec *forwardedCreation) (c *pb.Container, gone bool) {
 	// A peer missing from the pool may be reconnecting (a tunnel drop
 	// removes it until discovery adds it back): keep the record.
@@ -263,7 +265,7 @@ func (s *ContainerServer) askForwardedCreation(ctx context.Context, username str
 	}
 	ctx, cancel := context.WithTimeout(ctx, forwardedCreationReadTimeout)
 	defer cancel()
-	body, code, err := peer.ForwardRequestCtx(ctx, http.MethodGet, "/v1/containers/"+url.PathEscape(username), extractAuthToken(ctx), nil)
+	body, code, err := peer.forwardPeerFetchCtx(ctx, http.MethodGet, "/v1/containers/"+url.PathEscape(username), extractAuthToken(ctx), nil)
 	if err != nil {
 		log.Printf("[peers] reading forwarded create of %q from %s: %v", username, peer.ID, err)
 		return nil, false
@@ -295,9 +297,10 @@ func (s *ContainerServer) askForwardedCreation(ctx context.Context, username str
 
 // forwardDeleteTo sends the delete to the peer backendID: one that lists the
 // box, or the one its create was forwarded to, which removes what a failed
-// create left, or clears its ERROR when it left nothing (#4535). That peer may
-// pass it on to a peer of its own, unless peerReach is ownBackendOnly. removedNothing says, of an error, that the
-// peer refused the delete. Any other failure may have come after the box was
+// create left, or clears its ERROR when it left nothing (#4535). That peer does
+// not pass it on to a peer of its own (#4869); an older one may, unless peerReach
+// is ownBackendOnly. removedNothing says, of an error, that the peer refused the
+// delete. Any other failure may have come after the box was
 // removed: no answer, a server error, or a timeout reported by a proxy.
 func (s *ContainerServer) forwardDeleteTo(backendID string, req *pb.DeleteContainerRequest, peerReach, authToken string) (removedNothing bool, err error) {
 	peer := s.peerPool.Get(backendID)
@@ -309,7 +312,8 @@ func (s *ContainerServer) forwardDeleteTo(backendID string, req *pb.DeleteContai
 }
 
 // forwardDelete asks peer to delete the box, with backendID as the backend_id
-// it gets. It returns the answer's HTTP status, 0 without one.
+// it gets and the peer-fetch marker. It returns the answer's HTTP status, 0
+// without one.
 func forwardDelete(peer *PeerClient, req *pb.DeleteContainerRequest, backendID, authToken string) (int, error) {
 	query := url.Values{}
 	if req.Force {
@@ -322,7 +326,7 @@ func forwardDelete(peer *PeerClient, req *pb.DeleteContainerRequest, backendID, 
 	if len(query) > 0 {
 		path += "?" + query.Encode()
 	}
-	_, statusCode, err := peer.ForwardRequest(http.MethodDelete, path, authToken, nil)
+	_, statusCode, err := peer.forwardPeerFetch(http.MethodDelete, path, authToken, nil)
 	if err != nil {
 		return 0, fmt.Errorf("failed to delete container on peer %q: %w", peer.ID, err)
 	}

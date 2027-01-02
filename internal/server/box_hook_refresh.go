@@ -230,10 +230,11 @@ func versionLess(a, b string) bool {
 }
 
 // refreshBoxHookOnPeer forwards the refresh to the backend that holds the box.
+// A peer's request is not sent on (#4869).
 func (s *ContainerServer) refreshBoxHookOnPeer(ctx context.Context, req *pb.RefreshBoxHookRequest) (*pb.RefreshBoxHookResponse, error) {
 	username := req.GetUsername()
 	notFound := status.Errorf(codes.NotFound, "box %q not found", username)
-	if s.peerPool == nil {
+	if s.peerPool == nil || isPeerFetch(ctx) {
 		return nil, notFound
 	}
 	authToken := extractAuthToken(ctx)
@@ -250,7 +251,7 @@ func (s *ContainerServer) refreshBoxHookOnPeer(ctx context.Context, req *pb.Refr
 	}
 	ctx, cancel := context.WithTimeout(ctx, boxHookRefreshForwardTimeout)
 	defer cancel()
-	body, code, err := peer.longRunning().ForwardRequestCtx(ctx, http.MethodPost, "/v1/containers/"+url.PathEscape(username)+"/box-hook:refresh", authToken, payload)
+	body, code, err := peer.longRunning().forwardPeerFetchCtx(ctx, http.MethodPost, "/v1/containers/"+url.PathEscape(username)+"/box-hook:refresh", authToken, payload)
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "ask backend %s: %v", peer.ID, err)
 	}
