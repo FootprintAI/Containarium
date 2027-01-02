@@ -592,7 +592,9 @@ func (m *Manager) Create(opts CreateOptions) (*incus.ContainerInfo, error) {
 	// on both paths too: a baked image does not know whether the box cloned
 	// from it is privileged.
 	if opts.EnablePodman && !opts.EnablePodmanPrivileged {
-		m.installPodmanAppArmorProfiles(containerName, family)
+		if w := m.installPodmanAppArmorProfiles(containerName, family); w != "" {
+			stackWarnings = append(stackWarnings, w)
+		}
 	}
 
 	// Step 6: Create user
@@ -1119,36 +1121,43 @@ func (m *Manager) enablePodmanRestartDurability(containerName, username string) 
 	}
 }
 
+// podmanAppArmorScript lets an account without root create a user namespace in
+// the box, which rootless podman needs. It runs as root and does nothing where
+// that already works. Its last line on stderr is the reason it failed.
+//
+// Only the download has a deadline, so that an unreachable mirror cannot hold up
+// the create. The install itself works from the local cache and is not cut
+// short: killing dpkg would leave the box's package database half-configured.
+const podmanAppArmorScript = `userns_ok() { runuser -u nobody -- unshare --user true 2>/dev/null; }
+userns_ok && exit 0
+export DEBIAN_FRONTEND=noninteractive
+timeout -k 10 90 sh -c 'apt-get -o DPkg::Lock::Timeout=30 update && apt-get -o DPkg::Lock::Timeout=30 install -y --download-only apparmor' || { echo "could not download the apparmor package" >&2; exit 1; }
+apt-get -o DPkg::Lock::Timeout=30 install -y --no-download apparmor || { echo "could not install the apparmor package" >&2; exit 1; }
+userns_ok || { echo "the apparmor package of this release has no profile for it" >&2; exit 1; }`
+
 // installPodmanAppArmorProfiles lets the box's user run podman without sudo in
 // an unprivileged box. A host with kernel.apparmor_restrict_unprivileged_userns=1
 // (the default since Ubuntu 23.10) refuses a user namespace to a process with
 // no AppArmor profile, and an unprivileged box has an AppArmor namespace of its
 // own, which starts without the host's profiles. Rootless podman then fails with
-// "cannot clone: Permission denied". The distribution's apparmor package brings
-// the podman, crun and runc profiles, loads them, and loads them again at boot.
+// "cannot clone: Permission denied". The apparmor package of Ubuntu 24.04 brings
+// the profiles and loads them again at every boot; older releases do not.
 //
 // Never call this for a privileged box: it is AppArmor-unconfined and has no
 // namespace of its own, so a profile loaded in it could replace the host's.
 //
-// Debian family only: the package and the restriction are not on RHEL.
-// Best-effort: podman run as root works without the profiles, so a failure is
-// logged and does not fail the create.
-func (m *Manager) installPodmanAppArmorProfiles(containerName string, family ostype.OSFamily) {
+// It returns a warning for the box's owner, or "". A failure does not fail the
+// create, because podman run as root works without the profiles.
+func (m *Manager) installPodmanAppArmorProfiles(containerName string, family ostype.OSFamily) string {
 	if family != ostype.Debian {
-		return
+		return ""
 	}
-	if m.execChecked(containerName, []string{"test", "-x", "/usr/sbin/apparmor_parser"}) == nil {
-		return
+	err := m.execChecked(containerName, []string{"/bin/sh", "-c", podmanAppArmorScript})
+	if err == nil {
+		return ""
 	}
-	pkgMgr := ospkg.ForFamily(family)
-	// A baked image carries no fresh package lists.
-	if err := m.execChecked(containerName, pkgMgr.UpdateCmd()); err != nil {
-		log.Printf("Warning: rootless podman may not work in %q: package repo update failed: %v", containerName, err)
-		return
-	}
-	if err := m.execChecked(containerName, pkgMgr.InstallCmd([]string{"apparmor"})); err != nil {
-		log.Printf("Warning: rootless podman may not work in %q: failed to install apparmor: %v", containerName, err)
-	}
+	log.Printf("Warning: rootless podman may not work in %q: %v", containerName, err)
+	return "podman works only with sudo in this box: setting up rootless podman failed (AppArmor profiles)"
 }
 
 // timedExecer is the optional capability a Manager's incus backend can
