@@ -201,3 +201,27 @@ func TestFilePolicy_AllowListRefusesAReadMappingThatImpliesExec(t *testing.T) {
 	}
 	box.allowed(t, cg, mapImpliedNoexec, data)
 }
+
+// Overlayfs puts the underlying file behind the mapping, so what mprotect sees
+// is not the file that was admitted.
+func TestFilePolicy_AllowListLetsAnAdmittedOverlayFileBeMadeExecutable(t *testing.T) {
+	fp := loadFilePolicy(t)
+	fs := mountTmpfs(t)
+	lower, upper, work := filepath.Join(fs, "lo"), filepath.Join(fs, "up"), filepath.Join(fs, "work")
+	mkdirs(t, lower, upper, work)
+	writeFile(t, filepath.Join(lower, "lib"), []byte("admitted\n"))
+	writeFile(t, filepath.Join(lower, "other"), []byte("not admitted\n"))
+	merged := mountOverlay(t, lower, upper, work, "")
+	lib, other := filepath.Join(merged, "lib"), filepath.Join(merged, "other")
+
+	cg := newTestCgroup(t, "fpalovl")
+	box := newMapBox(t)
+	st := box.admitting(t, fpModeDeny)
+	id := identityOf(t, lib)
+	st.Admit = append(st.Admit, FileAdmitEntry{Dev: id.Dev, Ino: id.Ino})
+	if err := fp.Apply(cg.id, fpTestLevel, st); err != nil {
+		t.Fatal(err)
+	}
+	box.allowed(t, cg, mapProtect, lib)
+	box.refused(t, cg, mapProtect, other, "mprotect")
+}
