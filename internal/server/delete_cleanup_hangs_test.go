@@ -189,6 +189,27 @@ func TestDeleteContainer_ABoxBesideANewerCreateWaitsForTheCleanup(t *testing.T) 
 	}
 }
 
+// A later delete that removes the newer create's box leaves nothing to wait
+// for, although the cleanups of both deletes still run.
+func TestDecideClaim_ALaterDeleteOfTheNewerBoxEndsTheWait(t *testing.T) {
+	s, p := claimedCreate()
+	first := s.claimCreation("alice")
+	s.decideClaim(&first, "alice", 1, true, false)
+	p.localMadeSeq = 2
+	done := make(chan struct{})
+	go func() {
+		s.lockPendingAfterDeletes("alice", true)
+		s.pendingMu.Unlock()
+		close(done)
+	}()
+	if !eventually(createWaits) {
+		t.Fatal("the older create does not wait beside the newer one's box")
+	}
+	later := s.claimCreation("alice")
+	s.decideClaim(&later, "alice", 3, true, false)
+	within(t, done, "the older create's end")
+}
+
 // In every order of two deletes and the older create's end, and with each
 // result of the deletes: no box of that create lives while the cleanup of a
 // delete runs, refused deletes alone leave it, and no new create is accepted

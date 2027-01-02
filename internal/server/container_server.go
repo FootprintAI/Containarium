@@ -2542,8 +2542,8 @@ func (s *ContainerServer) decideClaim(claim *creationClaim, username string, seq
 	if claim.awaited {
 		claim.awaited = false
 		p.undecided--
-		p.wakeUp()
 	}
+	p.wakeUp()
 }
 
 // releaseClaim ends what claimCreation began, when the delete has ended.
