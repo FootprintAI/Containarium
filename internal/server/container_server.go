@@ -85,10 +85,24 @@ type PendingCreation struct {
 	// reported success, so a delete that fails no longer reverts the
 	// cancellation (#4838).
 	cancelKept bool
-	// deletes counts the deletes that met this create and still run, and
-	// deletesEnded is closed when none does. Guarded by pendingMu.
-	deletes      int
-	deletesEnded chan struct{}
+	// The next fields order this create and the deletes that met it (#4894,
+	// #4924). Guarded by pendingMu. undecided counts those the create waits
+	// for once it has finished: the ones that met it before and have not
+	// deleted the box here or ended.
+	undecided int
+	wake      chan struct{} // the waiting create's, closed when it is to look again
+	finished  bool          // the create has finished and waits, or has waited
+	acted     bool          // it has waited, and acts on what the deletes did
+	// lateCancel: Cancelled was set by a delete that met the finished create.
+	lateCancel bool
+	// boxDeleted: a delete that met this create removed the box here, so the
+	// cancellation stays although that delete may return an error.
+	boxDeleted bool
+	// deletes counts those that met it before it acted and still run, their
+	// cleanup included. While there is one, no new async create of the user is
+	// accepted, and the entry of a create that is through stays (ended).
+	deletes int
+	ended   bool
 	// seq orders this create among the daemon's creates, forwarded ones
 	// included (nextForwardedCreationSeq).
 	seq uint64
@@ -118,6 +132,30 @@ type PendingCreation struct {
 // this rather than !Done, or a cancelled create keeps reporting CREATING
 // for the rest of its (now pointless) provisioning run.
 func (p *PendingCreation) active() bool { return p != nil && !p.Done && !p.Cancelled }
+
+// endedByDelete reports whether the finished create is to act on its
+// cancellation. Not on that of a delete which met it after it had finished and
+// has not succeeded: that one finds the box and removes it itself, or is
+// refused. Call with pendingMu held.
+func (p *PendingCreation) endedByDelete() bool {
+	return p.Cancelled && (!p.lateCancel || p.cancelKept || p.boxDeleted)
+}
+
+// boxIsNewer reports whether the box of this name here is, or may become, that
+// of another create on this daemon: one is running, or has made a box that no
+// delete has followed (#4840). Call with pendingMu held.
+func (p *PendingCreation) boxIsNewer() bool {
+	return p.localRunning > 0 || p.localMadeSeq > p.deletedSeq
+}
+
+// wakeUp lets the finished create that waits look again. Call with pendingMu
+// held.
+func (p *PendingCreation) wakeUp() {
+	if p.wake != nil {
+		close(p.wake)
+		p.wake = nil
+	}
+}
 
 // ContainerServer implements the gRPC ContainerService
 type ContainerServer struct {
@@ -1187,7 +1225,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 
 		// Check if already creating
 		s.pendingMu.Lock()
-		if pending, exists := s.pendingCreations[req.Username]; exists && !pending.Done {
+		if pending, exists := s.pendingCreations[req.Username]; exists && (!pending.Done || pending.deletes > 0) {
 			s.pendingMu.Unlock()
 			return nil, fmt.Errorf("container creation already in progress for user %q", req.Username)
 		}
@@ -1255,23 +1293,19 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// GetContainer/ListContainers keep answering CREATING or
 			// PROVISIONING until the box is as usable as a sync create's
 			// answer says it is (#4251).
-			s.lockPendingAfterDeletes(req.Username)
+			s.lockPendingAfterDeletes(req.Username, err == nil && info != nil)
 			pending, exists := s.pendingCreations[req.Username]
-			cancelled := exists && pending.Cancelled
+			cancelled := exists && pending.endedByDelete()
 			// Only a create that succeeded made the box of this name, and
-			// not if another create on this daemon is making one, or has
-			// made one that no delete has followed (#4840).
-			reap := cancelled && err == nil && info != nil &&
-				pending.localRunning == 0 && pending.localMadeSeq <= pending.deletedSeq
+			// not if it may be another create's.
+			reap := cancelled && err == nil && info != nil && !pending.boxIsNewer()
 			switch {
 			case reap:
 				// The entry stays until the removal has returned, so that no
 				// new create of the user is accepted meanwhile.
 				pending.removing = true
-			case cancelled:
-				delete(s.pendingCreations, req.Username)
-			case exists && (err != nil || info == nil) && pending.superseded:
-				delete(s.pendingCreations, req.Username)
+			case cancelled, exists && (err != nil || info == nil) && pending.superseded:
+				s.dropCreation(req.Username, pending)
 			case exists && (err != nil || info == nil):
 				pending.Done = true
 				pending.Error = err
@@ -1293,7 +1327,10 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 					} else {
 						log.Printf("Async container creation for %q completed after its delete; removed the late box", req.Username)
 					}
-					s.retirePendingCreation(req.Username, pending)
+					s.pendingMu.Lock()
+					pending.removing = false
+					s.dropCreation(req.Username, pending)
+					s.pendingMu.Unlock()
 				}
 				return
 			}
@@ -1999,9 +2036,6 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 	defer func() {
 		if err == nil {
 			s.applyForwardedDelete(req.Username, deleteSeq, deletedOn)
-			if deletedOn == "" {
-				s.noteLocalDelete(req.Username, deleteSeq)
-			}
 		}
 	}()
 
@@ -2046,7 +2080,10 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 	// like a genuine create bug. Marking first (not after) matters: the
 	// misleading exec errors are produced by the delete itself.
 	claim := s.claimCreation(req.Username)
-	defer s.releaseClaim(claim)
+	defer func() {
+		s.decideClaim(&claim, req.Username, deleteSeq, err == nil && deletedOn == "", err == nil)
+		s.releaseClaim(claim)
+	}()
 	cancelledCreate := claim.now
 	if cancelledCreate {
 		log.Printf("Delete for %q arrived while its creation was still provisioning; cancelling the create", req.Username)
@@ -2061,14 +2098,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		cancelling = nil
 	}
 	defer func() {
-		// Kept for a superseded create too: a delete that succeeded must not
-		// be undone by an overlapping one that fails.
-		if err == nil {
-			s.keepCancellation(claim.entry)
-			// The newer create left nothing, so nothing is left to tell apart.
-			if newer.onlyOlder {
-				s.forgetForwardedCreation(req.Username, fwdRec)
-			}
+		// The newer create left nothing, so nothing is left to tell apart.
+		if err == nil && newer.onlyOlder {
+			s.forgetForwardedCreation(req.Username, fwdRec)
 		}
 	}()
 	createInFlight := cancelledCreate || cancelling != nil
@@ -2124,6 +2156,7 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 				return nil, fmt.Errorf("failed to delete container: %w", err)
 			}
 		}
+		s.decideClaim(&claim, req.Username, deleteSeq, true, false)
 		s.cascadeContainerCleanup(ctx, containerName, req.Username)
 		s.removeCollaboratorGrants(req.Username)
 		s.emitter.EmitContainerDeleted(containerName)
@@ -2249,13 +2282,14 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		return nil, fmt.Errorf("failed to delete container: %w", err)
 	}
 
+	// The older create's fate is settled, whatever a peer answers below and
+	// however long the cleanup takes.
+	s.decideClaim(&claim, req.Username, deleteSeq, true, false)
 	msg := fmt.Sprintf("Container for user %s deleted successfully", req.Username)
 	// The box deleted here was an older, unfinished create's. The one meant is
 	// the newer create's, on its peer (#4847).
 	var peerErr error
 	if newer.backendID != "" || newer.err != nil {
-		// Recorded now: the peer's delete may fail, and this box is gone.
-		s.noteLocalDelete(req.Username, deleteSeq)
 		if peerErr = newer.err; peerErr == nil {
 			_, peerErr = s.forwardDeleteTo(newer.backendID, req, ownBackendOnly, extractAuthToken(ctx))
 		}
@@ -2323,7 +2357,7 @@ func (s *ContainerServer) supersedePendingCreation(username string, seq uint64, 
 		return
 	}
 	if p.Done {
-		delete(s.pendingCreations, username)
+		s.dropCreation(username, p)
 		return
 	}
 	p.superseded = true
@@ -2354,17 +2388,8 @@ func (s *ContainerServer) beginLocalCreate(username string) (func(made bool), er
 		if made {
 			p.localMadeSeq = s.nextForwardedCreationSeq()
 		}
+		p.wakeUp()
 	}, nil
-}
-
-// noteLocalDelete records that the delete numbered seq succeeded on this
-// daemon: a box made before it is gone.
-func (s *ContainerServer) noteLocalDelete(username string, seq uint64) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	if p := s.pendingCreations[username]; p != nil && seq > p.deletedSeq {
-		p.deletedSeq = seq
-	}
 }
 
 // loadFailedCreation returns the user's pending entry if its create failed, or
@@ -2385,6 +2410,18 @@ func (s *ContainerServer) retirePendingCreation(username string, read *PendingCr
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	if cur, ok := s.pendingCreations[username]; ok && cur == read {
+		s.dropCreation(username, cur)
+	}
+}
+
+// dropCreation drops the entry of an async create that is through, or leaves
+// that to the last delete that met it and still runs. Call with pendingMu held.
+func (s *ContainerServer) dropCreation(username string, p *PendingCreation) {
+	if p.deletes > 0 {
+		p.ended, p.Error = true, nil
+		return
+	}
+	if s.pendingCreations[username] == p {
 		delete(s.pendingCreations, username)
 	}
 }
@@ -2402,7 +2439,7 @@ func (s *ContainerServer) finishPublishedCreation(username string, read *Pending
 		return
 	}
 	if cur.Cancelled {
-		delete(s.pendingCreations, username)
+		s.dropCreation(username, cur)
 		log.Printf("Async container creation for %q cancelled by delete request while it was being published", username)
 		return
 	}
@@ -2435,6 +2472,9 @@ type creationClaim struct {
 	newerPeer  string
 	// kept: an earlier delete that met the create has succeeded.
 	kept bool
+	// awaited: the create waits for this delete to be decided. counted: its
+	// entry stays until this delete ends.
+	awaited, counted bool
 }
 
 // newerCreatePeer returns the backend that a create newer than the user's
@@ -2450,7 +2490,8 @@ func (s *ContainerServer) newerCreatePeer(username string) string {
 
 // claimCreation cancels the user's in-flight create and reads it in one locked
 // step: the creating goroutine may drop a cancelled entry at any moment. Until
-// releaseClaim, that goroutine waits for the delete once it has finished.
+// decideClaim, that goroutine waits for the delete once it has finished; one
+// that has finished already does not. Until releaseClaim the entry stays.
 func (s *ContainerServer) claimCreation(username string) creationClaim {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
@@ -2460,41 +2501,96 @@ func (s *ContainerServer) claimCreation(username string) creationClaim {
 	}
 	claim := creationClaim{now: !p.Cancelled, entry: p, superseded: p.superseded, newerPeer: p.newerPeer, kept: p.cancelKept}
 	p.Cancelled = true
-	if p.deletes == 0 {
-		p.deletesEnded = make(chan struct{})
+	if claim.counted = !p.acted || p.ended; claim.counted {
+		p.deletes++
 	}
-	p.deletes++
+	if p.finished {
+		p.lateCancel = p.lateCancel || claim.now
+		return claim
+	}
+	claim.awaited = true
+	p.undecided++
 	return claim
 }
 
-// releaseClaim ends what claimCreation began, once the delete has kept or
-// reverted the cancellation.
+// decideClaim records what the delete numbered seq did and lets the create go
+// on, in one locked step, so that the create acts on this result (#4924).
+// deletedHere says that a box made here before is gone, and ok that the delete
+// reports success. Either makes the cancellation final: no other delete's
+// refusal reverts it. With neither the delete did nothing.
+func (s *ContainerServer) decideClaim(claim *creationClaim, username string, seq uint64, deletedHere, ok bool) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	cur, p := s.pendingCreations[username], claim.entry
+	if deletedHere && cur != nil && seq > cur.deletedSeq {
+		cur.deletedSeq = seq
+	}
+	if p == nil {
+		return
+	}
+	if deletedHere || ok {
+		// Set again: the delete that set it may have failed and reverted it.
+		p.Cancelled = true
+		p.boxDeleted = p.boxDeleted || deletedHere
+		p.cancelKept = p.cancelKept || ok
+		// The create ended without waiting for this delete: what it recorded
+		// goes, its failure too.
+		if p.Done && claim.counted {
+			s.dropCreation(username, p)
+		}
+	}
+	if claim.awaited {
+		claim.awaited = false
+		p.undecided--
+	}
+	p.wakeUp()
+}
+
+// releaseClaim ends what claimCreation began, when the delete has ended.
 func (s *ContainerServer) releaseClaim(claim creationClaim) {
-	if claim.entry == nil {
+	s.decideClaim(&claim, "", 0, false, false)
+	if !claim.counted {
 		return
 	}
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
-	if claim.entry.deletes--; claim.entry.deletes == 0 {
-		close(claim.entry.deletesEnded)
+	p := claim.entry
+	p.deletes--
+	p.wakeUp()
+	if p.ended {
+		s.dropCreation(p.Username, p)
 	}
 }
 
-// lockPendingAfterDeletes locks pendingMu while no delete that met the user's
-// unfinished async create still runs. That create has finished and is about to
-// act on its cancellation, which a delete that is refused takes back: acting on
-// it earlier would remove the box although nothing was deleted (#4894). The lock
-// is kept from the check on, so that no delete comes in between.
-func (s *ContainerServer) lockPendingAfterDeletes(username string) {
+// lockPendingAfterDeletes marks the user's async create as finished and locks
+// pendingMu once every delete that met it before is decided. The create is
+// about to act on its cancellation, which a delete that is refused takes back:
+// acting on it earlier would remove the box although nothing was deleted
+// (#4894). The lock is kept from the check on, so that no delete comes in
+// between. A delete that comes later is not waited for, so the wait ends with
+// the longest of those deletes, however many follow (#4924).
+//
+// made says that the create made its box. A cancelled create removes that box
+// at once, beside the delete's cleanup. Where it has to leave it, because it
+// may be a newer create's, it waits for the cleanup too: that newer create may
+// still fail, and the box would live on while the cleanup strips it.
+func (s *ContainerServer) lockPendingAfterDeletes(username string, made bool) {
 	for {
 		s.pendingMu.Lock()
 		p := s.pendingCreations[username]
-		if p == nil || p.deletes == 0 {
+		if p == nil {
 			return
 		}
-		ended := p.deletesEnded
+		p.finished = true
+		leaves := made && p.endedByDelete() && p.boxIsNewer()
+		if p.undecided == 0 && (p.deletes == 0 || !leaves) {
+			p.acted = true
+			return
+		}
+		wake := make(chan struct{})
+		p.wake = wake
 		s.pendingMu.Unlock()
-		<-ended
+		<-wake
 	}
 }
 
@@ -2524,33 +2620,20 @@ func (s *ContainerServer) beginForwardedCreate(username string) func() {
 func (s *ContainerServer) newerCreateUnderWay(p *PendingCreation) bool {
 	s.pendingMu.RLock()
 	defer s.pendingMu.RUnlock()
-	return p.localRunning > 0 || p.forwardRunning > 0 || p.localMadeSeq > p.deletedSeq || p.superseded
-}
-
-// keepCancellation makes p's cancellation final: a delete that met it reported
-// success. It sets the flag again, for the delete that set it may have failed
-// and reverted it meanwhile. A nil p is a no-op.
-func (s *ContainerServer) keepCancellation(p *PendingCreation) {
-	if p == nil {
-		return
-	}
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	p.Cancelled = true
-	p.cancelKept = true
+	return p.boxIsNewer() || p.forwardRunning > 0 || p.superseded
 }
 
 // uncancelPendingCreation reverts a cancellation whose delete then failed, so
 // a creation that is still genuinely running keeps reporting its real state.
 // It acts only for the delete that set the flag, and only while no delete that
-// met the cancelled create has reported success.
+// met the cancelled create has reported success or removed its box.
 func (s *ContainerServer) uncancelPendingCreation(username string, cancelled bool) {
 	if !cancelled {
 		return
 	}
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
-	if pending, exists := s.pendingCreations[username]; exists && !pending.cancelKept {
+	if pending, exists := s.pendingCreations[username]; exists && !pending.cancelKept && !pending.boxDeleted {
 		pending.Cancelled = false
 	}
 }
