@@ -93,6 +93,20 @@ services:
   systemctl --user enable podman-restart.service
   ```
 
+### `cannot clone: Permission denied`
+
+Rootless podman needs AppArmor profiles in an **unprivileged** Ubuntu or Debian
+box when its host restricts user namespaces (the default since Ubuntu 23.10).
+Podman boxes get them when they are created. In an unprivileged box created
+before that, install them once:
+
+```bash
+sudo apt-get update && sudo apt-get install -y apparmor
+```
+
+Do not do this in a **privileged** box: it shares the host's AppArmor, so
+loading a profile there can change the host's.
+
 ## Most robust: systemd-owned units
 
 For a service you really don't want to lose, let systemd own it rather than

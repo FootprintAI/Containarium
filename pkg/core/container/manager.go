@@ -588,6 +588,13 @@ func (m *Manager) Create(opts CreateOptions) (*incus.ContainerInfo, error) {
 		m.enablePodmanRestartDurability(containerName, opts.Username)
 	}
 
+	// Rootless podman needs AppArmor profiles inside an unprivileged box. Runs
+	// on both paths too: a baked image does not know whether the box cloned
+	// from it is privileged.
+	if opts.EnablePodman && !opts.EnablePodmanPrivileged {
+		m.installPodmanAppArmorProfiles(containerName, family)
+	}
+
 	// Step 6: Create user
 	if opts.Verbose {
 		fmt.Printf("  [6/7] Creating user: %s...\n", opts.Username)
@@ -1109,6 +1116,38 @@ func (m *Manager) enablePodmanRestartDurability(containerName, username string) 
 	// home dir and the shipped unit path at run time so it works across distros.
 	if err := m.incus.Exec(containerName, []string{"bash", "-c", enableUserUnitScript, "bash", username}); err != nil {
 		log.Printf("Warning: failed to enable user podman-restart.service for %q in %q: %v", username, containerName, err)
+	}
+}
+
+// installPodmanAppArmorProfiles lets the box's user run podman without sudo in
+// an unprivileged box. A host with kernel.apparmor_restrict_unprivileged_userns=1
+// (the default since Ubuntu 23.10) refuses a user namespace to a process with
+// no AppArmor profile, and an unprivileged box has an AppArmor namespace of its
+// own, which starts without the host's profiles. Rootless podman then fails with
+// "cannot clone: Permission denied". The distribution's apparmor package brings
+// the podman, crun and runc profiles, loads them, and loads them again at boot.
+//
+// Never call this for a privileged box: it is AppArmor-unconfined and has no
+// namespace of its own, so a profile loaded in it could replace the host's.
+//
+// Debian family only: the package and the restriction are not on RHEL.
+// Best-effort: podman run as root works without the profiles, so a failure is
+// logged and does not fail the create.
+func (m *Manager) installPodmanAppArmorProfiles(containerName string, family ostype.OSFamily) {
+	if family != ostype.Debian {
+		return
+	}
+	if m.execChecked(containerName, []string{"test", "-x", "/usr/sbin/apparmor_parser"}) == nil {
+		return
+	}
+	pkgMgr := ospkg.ForFamily(family)
+	// A baked image carries no fresh package lists.
+	if err := m.execChecked(containerName, pkgMgr.UpdateCmd()); err != nil {
+		log.Printf("Warning: rootless podman may not work in %q: package repo update failed: %v", containerName, err)
+		return
+	}
+	if err := m.execChecked(containerName, pkgMgr.InstallCmd([]string{"apparmor"})); err != nil {
+		log.Printf("Warning: rootless podman may not work in %q: failed to install apparmor: %v", containerName, err)
 	}
 }
 
