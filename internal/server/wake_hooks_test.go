@@ -75,9 +75,6 @@ func (m *memoryRouteStore) ListByContainer(ctx context.Context, name string) ([]
 }
 
 func (m *memoryRouteStore) Delete(ctx context.Context, fullDomain string) error { return nil }
-func (m *memoryRouteStore) DeleteUnlessSavedAgain(context.Context, *app.RouteRecord) error {
-	return nil
-}
 func (m *memoryRouteStore) Save(ctx context.Context, route *app.RouteRecord) error {
 	m.routes = append(m.routes, route)
 	return nil

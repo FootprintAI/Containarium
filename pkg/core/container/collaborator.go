@@ -63,25 +63,6 @@ type CollaboratorManager struct {
 	// lockAccount takes the per-account lock that serialises adds and removes;
 	// nil means the store's lock.
 	lockAccount func(ctx context.Context, containerName, collaboratorUsername string) (unlock func(), err error)
-	// oldGrants, when non-nil, says that the collaborators of an owner's
-	// deleted box are still being removed. See SetOldGrants.
-	oldGrants func(ownerUsername string) bool
-}
-
-// SetOldGrants makes cm treat an owner's collaborators as gone while removing
-// says that those of the owner's deleted box are being removed. Until that has
-// ended no collaborator is added, so every one the removal finds is an old one
-// (#4924). Call it before cm is used.
-func (cm *CollaboratorManager) SetOldGrants(removing func(ownerUsername string) bool) {
-	cm.oldGrants = removing
-}
-
-// ErrOldGrants refuses an add while a deleted box's collaborators are being
-// removed: the add's would go with them.
-var ErrOldGrants = errors.New("the cleanup after deleting the owner's previous box is still removing its collaborators, and none can be added until it has ended; try again")
-
-func (cm *CollaboratorManager) removingOldGrants(ownerUsername string) bool {
-	return cm.oldGrants != nil && cm.oldGrants(ownerUsername)
 }
 
 // lockForAdd takes the lock on one collaborator account (#4205). Adds and
@@ -210,11 +191,6 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 	}
 	defer unlock()
 
-	// Asked after the box was found: if that is a new box, the removal for the
-	// old one has begun.
-	if cm.removingOldGrants(ownerUsername) {
-		return nil, ErrOldGrants
-	}
 	if err := cm.checkNoPendingRemoval(containerName, collaboratorUsername); err != nil {
 		return nil, err
 	}
@@ -781,9 +757,6 @@ func (cm *CollaboratorManager) ListByCollaborator(ctx context.Context, collabora
 
 // GetCollaborator returns a specific collaborator
 func (cm *CollaboratorManager) GetCollaborator(ownerUsername, collaboratorUsername string) (*collaborator.Collaborator, error) {
-	if cm.removingOldGrants(ownerUsername) {
-		return nil, collaborator.ErrNotFound
-	}
 	containerName := ownerUsername + "-container"
 	c, err := cm.store.Get(context.Background(), containerName, collaboratorUsername)
 	if err == nil && c.RemovalPending {
@@ -805,7 +778,7 @@ func (cm *CollaboratorManager) RemoveAllCollaborators(ownerUsername string) erro
 
 	// Remove jump server accounts for all collaborators
 	for _, c := range collaborators {
-		if err := deleteJumpServerAccountFn(c.AccountName, true); err != nil {
+		if err := DeleteJumpServerAccount(c.AccountName, true); err != nil {
 			fmt.Printf("Warning: failed to remove jump server account %s: %v\n", c.AccountName, err)
 		}
 	}

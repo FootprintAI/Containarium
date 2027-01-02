@@ -17,8 +17,7 @@ type recordingRoutes struct{ saved []*app.RouteRecord }
 func (r *recordingRoutes) ListByContainer(context.Context, string) ([]*app.RouteRecord, error) {
 	return nil, nil
 }
-func (r *recordingRoutes) Delete(context.Context, string) error                           { return nil }
-func (r *recordingRoutes) DeleteUnlessSavedAgain(context.Context, *app.RouteRecord) error { return nil }
+func (r *recordingRoutes) Delete(context.Context, string) error { return nil }
 func (r *recordingRoutes) Save(_ context.Context, rec *app.RouteRecord) error {
 	r.saved = append(r.saved, rec)
 	return nil

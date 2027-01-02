@@ -190,7 +190,7 @@ func TestPassthroughRecovery_DeleteRacingInstallLeavesNoRow(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			if pt := cs.passthroughStoreForCascade(fmt.Sprintf("box%d-container", i)); pt != nil {
-				_ = removePassthroughRoutes(ctx, pt, fmt.Sprintf("box%d-container", i))
+				cascadePassthroughRoutes(ctx, pt, fmt.Sprintf("box%d-container", i))
 			}
 		}()
 	}
@@ -248,12 +248,6 @@ func (l *lockedPassthroughStore) Delete(ctx context.Context, port int, protocol 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.inner.Delete(ctx, port, protocol)
-}
-
-func (l *lockedPassthroughStore) DeleteUnlessSavedAgain(ctx context.Context, listed *network.PassthroughRecord) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.inner.DeleteUnlessSavedAgain(ctx, listed)
 }
 
 func (l *lockedPassthroughStore) SetActive(ctx context.Context, port int, protocol string, active bool) error {

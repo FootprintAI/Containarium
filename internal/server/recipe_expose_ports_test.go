@@ -34,7 +34,6 @@ func (f *fakeGetOnlyIncusBackend) GetContainer(name string) (*incus.ContainerInf
 // that don't want a real Postgres round trip.
 type fakePassthroughStore struct {
 	byKey map[string]*network.PassthroughRecord // "port/protocol" -> record
-	saves int
 }
 
 func newFakePassthroughStore() *fakePassthroughStore {
@@ -47,8 +46,6 @@ func passthroughKey(port int, protocol string) string {
 
 func (f *fakePassthroughStore) Save(_ context.Context, route *network.PassthroughRecord) error {
 	cp := *route
-	f.saves++
-	cp.SaveID = fmt.Sprint(f.saves)
 	f.byKey[passthroughKey(route.ExternalPort, route.Protocol)] = &cp
 	return nil
 }
@@ -82,13 +79,6 @@ func (f *fakePassthroughStore) ListByContainer(_ context.Context, containerName 
 func (f *fakePassthroughStore) Delete(_ context.Context, externalPort int, protocol string) error {
 	delete(f.byKey, passthroughKey(externalPort, protocol))
 	return nil
-}
-
-func (f *fakePassthroughStore) DeleteUnlessSavedAgain(ctx context.Context, listed *network.PassthroughRecord) error {
-	if r, ok := f.byKey[passthroughKey(listed.ExternalPort, listed.Protocol)]; !ok || r.SaveID != listed.SaveID {
-		return network.ErrPassthroughNotFound
-	}
-	return f.Delete(ctx, listed.ExternalPort, listed.Protocol)
 }
 
 func (f *fakePassthroughStore) SetActive(_ context.Context, externalPort int, protocol string, active bool) error {

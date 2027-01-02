@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -359,55 +358,5 @@ func TestRouteStore_DeleteRemovesTheRoute(t *testing.T) {
 		t.Fatalf("after deletion GetByDomain returned (%+v, %v), want ErrRouteNotFound — the "+
 			"domain would otherwise keep resolving to a container that no longer serves it",
 			got, err)
-	}
-}
-
-// The cleanup of a deleted box removes the routes it read, whatever their date,
-// and not one that was saved again since, for a new box of the name (#4924).
-func TestRouteStore_DeleteUnlessSavedAgain(t *testing.T) {
-	ctx := context.Background()
-	store, suffix := newRouteStoreForTest(t)
-	domain, box := "again-"+suffix+".example.com", "again-"+suffix
-	t.Cleanup(func() { _ = store.Delete(context.Background(), domain) })
-	for name, tc := range map[string]struct {
-		dated       time.Duration
-		again, kept bool
-	}{
-		"saved before":                         {},
-		"saved with a date in the future":      {dated: time.Hour},
-		"saved with a date some seconds ahead": {dated: 3 * time.Second},
-		"saved again":                          {again: true, kept: true},
-		"saved again with an older date":       {dated: time.Hour, again: true, kept: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			save := func() {
-				t.Helper()
-				if err := store.Save(ctx, &RouteRecord{Subdomain: "again-" + suffix, FullDomain: domain, TargetIP: "10.0.0.10",
-					TargetPort: 8080, ContainerName: box, Active: true}); err != nil {
-					t.Fatalf("Save: %v", err)
-				}
-			}
-			save()
-			if _, err := store.pool.Exec(ctx, "UPDATE routes SET updated_at = updated_at + $2 WHERE full_domain = $1", domain, tc.dated); err != nil {
-				t.Fatal(err)
-			}
-			listed, err := store.ListByContainer(ctx, box)
-			if err != nil || len(listed) != 1 {
-				t.Fatalf("listed %d (%v), want 1", len(listed), err)
-			}
-			// Switching it on or off does not make it another one.
-			if err := store.SetActive(ctx, domain, false); err != nil {
-				t.Fatal(err)
-			}
-			if tc.again {
-				save()
-			}
-			if err := store.DeleteUnlessSavedAgain(ctx, listed[0]); errors.Is(err, ErrRouteNotFound) != tc.kept || (err != nil) != tc.kept {
-				t.Errorf("delete: %v, want it kept: %v", err, tc.kept)
-			}
-			if _, err := store.GetByDomain(ctx, domain); (err == nil) != tc.kept {
-				t.Errorf("after it: %v, want it kept: %v", err, tc.kept)
-			}
-		})
 	}
 }

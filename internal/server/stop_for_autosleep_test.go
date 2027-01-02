@@ -150,10 +150,7 @@ type recordingRouteStore struct{}
 func (recordingRouteStore) ListByContainer(_ context.Context, _ string) ([]*app.RouteRecord, error) {
 	return []*app.RouteRecord{{FullDomain: "alice.example.test", TargetIP: "10.0.0.5", TargetPort: 8080}}, nil
 }
-func (recordingRouteStore) Delete(context.Context, string) error { return nil }
-func (recordingRouteStore) DeleteUnlessSavedAgain(context.Context, *app.RouteRecord) error {
-	return nil
-}
+func (recordingRouteStore) Delete(context.Context, string) error         { return nil }
 func (recordingRouteStore) Save(context.Context, *app.RouteRecord) error { return nil }
 
 // TestStopForAutoSleep_SwapsBeforeStop pins the #224 fix: the Caddy

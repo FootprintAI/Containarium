@@ -17,8 +17,5 @@ import (
 type routeLister interface {
 	ListByContainer(ctx context.Context, containerName string) ([]*app.RouteRecord, error)
 	Delete(ctx context.Context, fullDomain string) error
-	// DeleteUnlessSavedAgain removes a route as ListByContainer returned it,
-	// unless it was saved again since.
-	DeleteUnlessSavedAgain(ctx context.Context, listed *app.RouteRecord) error
 	Save(ctx context.Context, route *app.RouteRecord) error
 }

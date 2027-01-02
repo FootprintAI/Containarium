@@ -348,7 +348,7 @@ func (s *NetworkServer) AddRoute(ctx context.Context, req *pb.AddRouteRequest) (
 			CreatedBy:     creator,
 		}
 
-		if err := s.routes.Save(ctx, routeRecord); err != nil {
+		if err := routeStore.Save(ctx, routeRecord); err != nil {
 			if errors.Is(err, app.ErrRouteOwnershipConflict) {
 				return nil, status.Errorf(codes.AlreadyExists, "%v", err)
 			}
@@ -492,7 +492,7 @@ func (s *NetworkServer) UpdateRoute(ctx context.Context, req *pb.UpdateRouteRequ
 			CreatedBy:     creator,
 		}
 
-		if err := s.routes.Save(ctx, routeRecord); err != nil {
+		if err := routeStore.Save(ctx, routeRecord); err != nil {
 			if errors.Is(err, app.ErrRouteOwnershipConflict) {
 				return nil, status.Errorf(codes.AlreadyExists, "%v", err)
 			}

@@ -194,7 +194,7 @@ func TestLockPendingAfterDeletes(t *testing.T) {
 	first, second := s.claimCreation("alice"), s.claimCreation("alice")
 	locked := make(chan struct{})
 	go func() {
-		s.lockPendingAfterDeletes("alice")
+		s.lockPendingAfterDeletes("alice", true)
 		close(locked)
 	}()
 	s.releaseClaim(first)

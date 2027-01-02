@@ -128,7 +128,7 @@ func (c passthroughConsumers) install(ctx context.Context, st network.Passthroug
 	// DeleteContainer cascade-cleans a recipe-deployed box's passthrough
 	// routes (#1462), mirroring SetRouteCleanupDeps for HTTP routes.
 	replayed, failed := c.containers.installPassthroughStore(ctx, st)
-	c.network.SetPassthroughStore(gatedPassthroughStore{PassthroughStore: st, beforeSave: c.containers.waitOldRoutesListed})
+	c.network.SetPassthroughStore(st)
 	c.sync.install(st)
 	log.Printf("Passthrough store installed: replayed %d remembered delete(s), %d failed", replayed, failed)
 }

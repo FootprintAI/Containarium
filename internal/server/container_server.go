@@ -67,9 +67,6 @@ import (
 // a variable so tests can stand it in for useradd on the test host.
 var ensureJumpServerAccount = container.EnsureJumpServerAccount
 
-// deleteJumpServerAccount is its removal by the delete cascade, a seam too.
-var deleteJumpServerAccount = container.DeleteJumpServerAccount
-
 type PendingCreation struct {
 	Username     string
 	StartedAt    time.Time
@@ -88,17 +85,24 @@ type PendingCreation struct {
 	// reported success, so a delete that fails no longer reverts the
 	// cancellation (#4838).
 	cancelKept bool
-	// deletes counts the deletes that met this create before it finished and
-	// are still undecided; deletesEnded is closed when none is. finished says
-	// it waits for no further one, and lateCancel that Cancelled was set by
-	// such a later delete (#4924). Guarded by pendingMu.
-	deletes      int
-	deletesEnded chan struct{}
-	finished     bool
-	lateCancel   bool
+	// The next fields order this create and the deletes that met it (#4894,
+	// #4924). Guarded by pendingMu. undecided counts those the create waits
+	// for once it has finished: the ones that met it before and have not
+	// deleted the box here or ended.
+	undecided int
+	wake      chan struct{} // the waiting create's, closed when it is to look again
+	finished  bool          // the create has finished and waits, or has waited
+	acted     bool          // it has waited, and acts on what the deletes did
+	// lateCancel: Cancelled was set by a delete that met the finished create.
+	lateCancel bool
 	// boxDeleted: a delete that met this create removed the box here, so the
-	// cancellation stays although that delete returned an error.
+	// cancellation stays although that delete may return an error.
 	boxDeleted bool
+	// deletes counts those that met it before it acted and still run, their
+	// cleanup included. While there is one, no new async create of the user is
+	// accepted, and the entry of a create that is through stays (ended).
+	deletes int
+	ended   bool
 	// seq orders this create among the daemon's creates, forwarded ones
 	// included (nextForwardedCreationSeq).
 	seq uint64
@@ -137,16 +141,24 @@ func (p *PendingCreation) endedByDelete() bool {
 	return p.Cancelled && (!p.lateCancel || p.cancelKept || p.boxDeleted)
 }
 
+// boxIsNewer reports whether the box of this name here is, or may become, that
+// of another create on this daemon: one is running, or has made a box that no
+// delete has followed (#4840). Call with pendingMu held.
+func (p *PendingCreation) boxIsNewer() bool {
+	return p.localRunning > 0 || p.localMadeSeq > p.deletedSeq
+}
+
+// wakeUp lets the finished create that waits look again. Call with pendingMu
+// held.
+func (p *PendingCreation) wakeUp() {
+	if p.wake != nil {
+		close(p.wake)
+		p.wake = nil
+	}
+}
+
 // ContainerServer implements the gRPC ContainerService
 type ContainerServer struct {
-	// accountRemovals are the host accounts of deleted boxes being removed.
-	accountRemovals accountRemovals
-	// grantRemovals are the same for the boxes' collaborators: until one has
-	// ended the owner's grants count for nothing and none is added.
-	grantRemovals accountRemovals
-	// routeListings are, by container name, the cleanups that have not read
-	// yet which routes and ports were the deleted box's.
-	routeListings     accountRemovals
 	nativeTenantReady func() bool
 	// boxStarted, when set, runs after StartContainer starts a box (#3762).
 	boxStarted func(username string)
@@ -689,25 +701,15 @@ func NewContainerServer(runtime string) (*ContainerServer, error) {
 	// Start the declarative Box controller alongside the imperative API when
 	// enabled (k8s runtime + CONTAINARIUM_K8S_OPERATOR). No-op otherwise.
 	maybeStartBoxOperator(runtime, bb)
-	s := &ContainerServer{
+	return &ContainerServer{
 		trackerEgress:    trackerEgressFromEnv(),
+		manager:          mgr,
 		boxBackend:       bb,
 		boxWriter:        newBoxWriterIfEnabled(runtime),
 		emitter:          events.NewEmitter(events.GetBus()),
 		pendingCreations: make(map[string]*PendingCreation),
 		platformStats:    platformstats.New(),
-	}
-	s.useManager(mgr)
-	return s, nil
-}
-
-// useManager sets the Incus manager. Its creates leave the host account alone
-// while a deleted box's is being removed; publishCreatedBox makes it then.
-func (s *ContainerServer) useManager(mgr *container.Manager) {
-	s.manager = mgr
-	if mgr != nil {
-		mgr.SetHostAccountBusy(s.accountRemovals.busy)
-	}
+	}, nil
 }
 
 // boxes returns the box-lifecycle backend. Production wires boxBackend in
@@ -1223,7 +1225,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 
 		// Check if already creating
 		s.pendingMu.Lock()
-		if pending, exists := s.pendingCreations[req.Username]; exists && !pending.Done {
+		if pending, exists := s.pendingCreations[req.Username]; exists && (!pending.Done || pending.deletes > 0) {
 			s.pendingMu.Unlock()
 			return nil, fmt.Errorf("container creation already in progress for user %q", req.Username)
 		}
@@ -1291,23 +1293,19 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// GetContainer/ListContainers keep answering CREATING or
 			// PROVISIONING until the box is as usable as a sync create's
 			// answer says it is (#4251).
-			s.lockPendingAfterDeletes(req.Username)
+			s.lockPendingAfterDeletes(req.Username, err == nil && info != nil)
 			pending, exists := s.pendingCreations[req.Username]
 			cancelled := exists && pending.endedByDelete()
 			// Only a create that succeeded made the box of this name, and
-			// not if another create on this daemon is making one, or has
-			// made one that no delete has followed (#4840).
-			reap := cancelled && err == nil && info != nil &&
-				pending.localRunning == 0 && pending.localMadeSeq <= pending.deletedSeq
+			// not if it may be another create's.
+			reap := cancelled && err == nil && info != nil && !pending.boxIsNewer()
 			switch {
 			case reap:
 				// The entry stays until the removal has returned, so that no
 				// new create of the user is accepted meanwhile.
 				pending.removing = true
-			case cancelled:
-				delete(s.pendingCreations, req.Username)
-			case exists && (err != nil || info == nil) && pending.superseded:
-				delete(s.pendingCreations, req.Username)
+			case cancelled, exists && (err != nil || info == nil) && pending.superseded:
+				s.dropCreation(req.Username, pending)
 			case exists && (err != nil || info == nil):
 				pending.Done = true
 				pending.Error = err
@@ -1329,7 +1327,10 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 					} else {
 						log.Printf("Async container creation for %q completed after its delete; removed the late box", req.Username)
 					}
-					s.retirePendingCreation(req.Username, pending)
+					s.pendingMu.Lock()
+					pending.removing = false
+					s.dropCreation(req.Username, pending)
+					s.pendingMu.Unlock()
 				}
 				return
 			}
@@ -1531,14 +1532,7 @@ func (s *ContainerServer) publishCreatedBox(ctx context.Context, req *pb.CreateC
 	} else {
 		// Linux container: return SSH command and ensure jump server account.
 		resp.SshCommand = sshCommandFor(req.Username, protoContainer.SshHost, info.IPAddress)
-		// The account of a deleted box of this name may still be being
-		// removed: this box's is made after that (#4924).
-		removals := s.accountRemovals.underWay(req.Username)
 		go func() {
-			if !removals.wait() {
-				log.Printf("Host account for %q not made: its box was deleted meanwhile", req.Username)
-				return
-			}
 			if err := ensureJumpServerAccount(req.Username); err != nil {
 				log.Printf("Warning: failed to create jump server account for %q: %v", req.Username, err)
 				return
@@ -2019,6 +2013,8 @@ const (
 // authorise first; the daemon's own recipe deploy uses it, local only, to
 // remove an agent owner box it just created that came up without its stamp.
 func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb.DeleteContainerRequest, reach deleteReach) (resp *pb.DeleteContainerResponse, err error) {
+	containerName := fmt.Sprintf("%s-container", req.Username)
+
 	// #1083: everything past this point is a genuine attempt to delete a
 	// container — k8s, peer-forwarded, or local-manager. Auth/validation
 	// above is a client-side rejection, not a provisioning attempt, and is
@@ -2029,48 +2025,6 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 	defer func() {
 		s.platformStats.RecordProvisionAttempt(platformstats.OperationDelete, err == nil, time.Since(provisionStart))
 	}()
-
-	// The cleanup has no time limit, so it runs when the delete is decided and
-	// recorded and nothing waits for it any more (#4924).
-	resp, gone, err := s.deleteBox(ctx, req, reach)
-	if gone != nil {
-		s.cleanUpAfterDelete(ctx, gone)
-	}
-	return resp, err
-}
-
-// cleanUpAfterDelete removes what a deleted box leaves behind and tells the
-// sentinel and the collector. All best-effort: a failure is logged and the
-// delete stays a success, for the box is gone. A new box of the same user may
-// already exist: nothing here may touch what belongs to that one.
-func (s *ContainerServer) cleanUpAfterDelete(ctx context.Context, gone *goneBox) {
-	// Without the cascade the public hostname returns 502 (the Caddy route
-	// still points at a deleted upstream IP) and Caddy keeps trying to
-	// ACME-renew an orphaned cert. The collaborators' grants go beside the
-	// routes: a new box must not be open to them because a route hangs.
-	gone.accountGone = func() { s.removeCollaboratorGrants(gone.username, gone.grantsRemoved) }
-	s.cascadeGoneBox(ctx, gone)
-
-	// Drop the box's pipe from the sentinel's routing table now rather than
-	// leaving it live until the next tick (cloud #971 is the same clock,
-	// read from the other end: a deleted box's key stays routable for up to
-	// two minutes). Apply()'s stale-dir prune (#835) does the removal; this
-	// just stops it waiting on the timer.
-	s.notifySentinelKeyChange(ctx, "delete_container "+gone.username)
-
-	// Refresh the collector's IP map so the deleted container's IP
-	// is no longer claimed in source-IP attribution. Its boxes are the Incus
-	// manager's, so there is nothing to refresh on Kubernetes.
-	if _, isK8s := s.k8sBoxes(); !isK8s {
-		s.refreshContainerIPMap()
-	}
-}
-
-// deleteBox is deleteContainerAuthorized without the cleanup: it returns once
-// the result is certain, with the box it deleted here, if any. That box is also
-// returned with an error, when a second one, on a peer, was not deleted.
-func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainerRequest, reach deleteReach) (resp *pb.DeleteContainerResponse, gone *goneBox, err error) {
-	containerName := fmt.Sprintf("%s-container", req.Username)
 	// A deleted box has no forwarded create left to report (#4250), and the
 	// reply of one still in flight where the delete acts must not record it
 	// again (#4558). deletedOn is the peer it acted on, "" for this daemon.
@@ -2089,17 +2043,17 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 	if req.BackendId != "" && reach == deleteOnAnyBackend {
 		own, err := s.namesThisDaemon(req.BackendId)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if !own {
 			if err := s.deleteOnNamedPeer(ctx, req); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			deletedOn = req.BackendId
 			return &pb.DeleteContainerResponse{
 				Message:       peerDelete{backendID: deletedOn}.message(req.Username),
 				ContainerName: containerName,
-			}, nil, nil
+			}, nil
 		}
 		reach = deleteLocalOnly
 	}
@@ -2114,7 +2068,7 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 	if asksPeers {
 		if checkedPeer = s.newerCreatePeer(req.Username); checkedPeer != "" {
 			if newer, err = s.chooseNewerPeerDelete(ctx, req, fwdRec, olderBoxes, checkedPeer); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		}
 	}
@@ -2127,8 +2081,8 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 	// misleading exec errors are produced by the delete itself.
 	claim := s.claimCreation(req.Username)
 	defer func() {
-		deletedHere := gone != nil || err == nil && deletedOn == ""
-		s.endClaim(claim, req.Username, deleteSeq, deletedHere, err == nil)
+		s.decideClaim(&claim, req.Username, deleteSeq, err == nil && deletedOn == "", err == nil)
+		s.releaseClaim(claim)
 	}()
 	cancelledCreate := claim.now
 	if cancelledCreate {
@@ -2160,7 +2114,7 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 		newer = newerPeerDelete{}
 	case asksPeers:
 		s.uncancelPendingCreation(req.Username, cancelledCreate)
-		return nil, nil, status.Errorf(codes.Unavailable, "nothing was deleted for %q: a newer create was accepted on backend %q meanwhile; try again", req.Username, newerPeer)
+		return nil, status.Errorf(codes.Unavailable, "nothing was deleted for %q: a newer create was accepted on backend %q meanwhile; try again", req.Username, newerPeer)
 	}
 
 	// A failed create's ERROR ends with the box (#4535). Read after the cancel
@@ -2185,11 +2139,11 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 			if st, gerr := bb.Get(ctx, box.BoxRef{Tenant: req.Username}); gerr == nil && st == nil {
 				if f, ok := bb.(box.DeleteFinisher); ok {
 					if finished, err = f.FinishDelete(ctx, box.BoxRef{Tenant: req.Username}); err != nil {
-						return nil, nil, fmt.Errorf("failed to delete container: %w", err)
+						return nil, fmt.Errorf("failed to delete container: %w", err)
 					}
 				}
 				if !finished {
-					return nil, nil, status.Errorf(codes.NotFound, "this backend has no box of user %q; nothing was deleted", req.Username)
+					return nil, status.Errorf(codes.NotFound, "this backend has no box of user %q; nothing was deleted", req.Username)
 				}
 			}
 		}
@@ -2199,15 +2153,20 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 		if !finished {
 			if err := bb.Delete(ctx, box.BoxRef{Tenant: req.Username}, req.Force); err != nil {
 				s.uncancelPendingCreation(req.Username, cancelledCreate)
-				return nil, nil, fmt.Errorf("failed to delete container: %w", err)
+				return nil, fmt.Errorf("failed to delete container: %w", err)
 			}
 		}
-		gone = s.boxGone(containerName, req.Username) // before a subscriber acts on the event
+		s.decideClaim(&claim, req.Username, deleteSeq, true, false)
+		s.cascadeContainerCleanup(ctx, containerName, req.Username)
+		s.removeCollaboratorGrants(req.Username)
 		s.emitter.EmitContainerDeleted(containerName)
+		// Retire the box's sshpiper pipe now, not on the next tick — see
+		// the LXC delete path below for why (cloud #971).
+		s.notifySentinelKeyChange(ctx, "delete_container "+req.Username)
 		return &pb.DeleteContainerResponse{
 			Message:       fmt.Sprintf("Container for user %s deleted successfully", req.Username),
 			ContainerName: containerName,
-		}, gone, nil
+		}, nil
 	}
 
 	// Recorded before the box is deleted, so that a repeat sent meanwhile does
@@ -2217,7 +2176,7 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 	if reach == deleteOnAnyBackend {
 		if err := s.reserveDelete(req.Username, deleteSeq, newer.backendID); err != nil {
 			s.uncancelPendingCreation(req.Username, cancelledCreate)
-			return nil, nil, err
+			return nil, err
 		}
 		defer func() { s.settleDelete(req.Username, deleteSeq, err != nil && removedNothing) }()
 	}
@@ -2257,18 +2216,18 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 			}
 			if refused != nil {
 				s.uncancelPendingCreation(req.Username, cancelledCreate)
-				return nil, nil, refused
+				return nil, refused
 			}
 			if d.backendID != "" {
 				s.settleDelete(req.Username, deleteSeq, true)
 				if err := s.reserveDelete(req.Username, deleteSeq, d.backendID); err != nil {
 					s.uncancelPendingCreation(req.Username, cancelledCreate)
-					return nil, nil, err
+					return nil, err
 				}
 				var fwdErr error
 				if removedNothing, fwdErr = s.forwardDeleteTo(d.backendID, req, d.peerReach, extractAuthToken(ctx)); fwdErr != nil {
 					s.uncancelPendingCreation(req.Username, cancelledCreate)
-					return nil, nil, fwdErr
+					return nil, fwdErr
 				}
 				if d.createGone {
 					s.forgetForwardedCreation(req.Username, fwdRec)
@@ -2278,7 +2237,7 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 					Message:                    d.message(req.Username),
 					ContainerName:              containerName,
 					UnconfirmedCreateBackendId: d.unansweredCreate,
-				}, nil, nil
+				}, nil
 			}
 			// #1905: the container may genuinely be nowhere, or it may be
 			// sitting on one of these unreachable backends — reporting
@@ -2290,7 +2249,7 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 				if endsOlder {
 					endsHere = s.localBackendID()
 				}
-				return nil, nil, cannotConfirmDelete(req.Username, d.unchecked, endsHere)
+				return nil, cannotConfirmDelete(req.Username, d.unchecked, endsHere)
 			}
 		}
 		// The create failed and left no instance: clearing its ERROR is all
@@ -2301,7 +2260,7 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 			return &pb.DeleteContainerResponse{
 				Message:       fmt.Sprintf("Failed create for user %s cleared; it left no container", req.Username),
 				ContainerName: containerName,
-			}, nil, nil
+			}, nil
 		}
 		// The create has no instance yet: cancelling it is the delete, and
 		// its goroutine removes the box it goes on to finish.
@@ -2309,26 +2268,23 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 			// A repeat cancels nothing: it cannot answer for a newer create,
 			// whose box is still to come (#4838).
 			if !cancelledCreate && !endsOlder && s.newerCreateUnderWay(cancelling) {
-				return nil, nil, status.Errorf(codes.Unavailable, "cannot delete the box of user %q: a newer create for that user is in progress; try again once it has ended", req.Username)
+				return nil, status.Errorf(codes.Unavailable, "cannot delete the box of user %q: a newer create for that user is in progress; try again once it has ended", req.Username)
 			}
 			return &pb.DeleteContainerResponse{
 				Message:       fmt.Sprintf("Creation for user %s cancelled; a box it goes on to finish is removed", req.Username),
 				ContainerName: containerName,
-			}, nil, nil
+			}, nil
 		}
 		s.uncancelPendingCreation(req.Username, cancelledCreate)
 		if noInstance && req.BackendId != "" {
-			return nil, nil, status.Errorf(codes.NotFound, "this backend has no box of user %q; nothing was deleted", req.Username)
+			return nil, status.Errorf(codes.NotFound, "this backend has no box of user %q; nothing was deleted", req.Username)
 		}
-		return nil, nil, fmt.Errorf("failed to delete container: %w", err)
+		return nil, fmt.Errorf("failed to delete container: %w", err)
 	}
 
-	gone = s.boxGone(containerName, req.Username)
-	// Before any new box of the user is announced.
-	s.emitter.EmitContainerDeleted(containerName)
-	// The older create's fate is settled, whatever a peer answers below.
-	s.endClaim(claim, req.Username, deleteSeq, true, false)
-	claim.counted = false
+	// The older create's fate is settled, whatever a peer answers below and
+	// however long the cleanup takes.
+	s.decideClaim(&claim, req.Username, deleteSeq, true, false)
 	msg := fmt.Sprintf("Container for user %s deleted successfully", req.Username)
 	// The box deleted here was an older, unfinished create's. The one meant is
 	// the newer create's, on its peer (#4847).
@@ -2343,13 +2299,41 @@ func (s *ContainerServer) deleteBox(ctx context.Context, req *pb.DeleteContainer
 		}
 	}
 
+	// The box is gone; the cleanup below has no time limit.
+	s.settleDelete(req.Username, deleteSeq, false)
+
+	// Cascade-clean the routes + TLS subjects + host user that this
+	// container owned. The LXC is gone above; without these steps the
+	// public hostname returns 502 (Caddy route still points at a
+	// deleted upstream IP) and Caddy keeps trying to ACME-renew an
+	// orphaned cert. All best-effort: any single failure logs a
+	// warning but doesn't block the response — the LXC delete already
+	// succeeded, and partial-cascade is better than telling the caller
+	// "delete failed" when the container is in fact gone.
+	s.cascadeContainerCleanup(ctx, containerName, req.Username)
+	s.removeCollaboratorGrants(req.Username)
+
+	// Emit container deleted event
+	s.emitter.EmitContainerDeleted(containerName)
+
+	// Drop the box's pipe from the sentinel's routing table now rather than
+	// leaving it live until the next tick (cloud #971 is the same clock,
+	// read from the other end: a deleted box's key stays routable for up to
+	// two minutes). Apply()'s stale-dir prune (#835) does the removal; this
+	// just stops it waiting on the timer.
+	s.notifySentinelKeyChange(ctx, "delete_container "+req.Username)
+
+	// Refresh the collector's IP map so the deleted container's IP
+	// is no longer claimed in source-IP attribution.
+	s.refreshContainerIPMap()
+
 	if peerErr != nil {
-		return nil, gone, fmt.Errorf("the box of user %q on this backend was deleted, but the newer one on backend %q was not: %w", req.Username, newerPeer, peerErr)
+		return nil, fmt.Errorf("the box of user %q on this backend was deleted, but the newer one on backend %q was not: %w", req.Username, newerPeer, peerErr)
 	}
 	return &pb.DeleteContainerResponse{
 		Message:       msg,
 		ContainerName: containerName,
-	}, gone, nil
+	}, nil
 }
 
 // supersedeEarlierCreates is called once a synchronous or Box CR create
@@ -2373,7 +2357,7 @@ func (s *ContainerServer) supersedePendingCreation(username string, seq uint64, 
 		return
 	}
 	if p.Done {
-		delete(s.pendingCreations, username)
+		s.dropCreation(username, p)
 		return
 	}
 	p.superseded = true
@@ -2404,6 +2388,7 @@ func (s *ContainerServer) beginLocalCreate(username string) (func(made bool), er
 		if made {
 			p.localMadeSeq = s.nextForwardedCreationSeq()
 		}
+		p.wakeUp()
 	}, nil
 }
 
@@ -2425,6 +2410,18 @@ func (s *ContainerServer) retirePendingCreation(username string, read *PendingCr
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	if cur, ok := s.pendingCreations[username]; ok && cur == read {
+		s.dropCreation(username, cur)
+	}
+}
+
+// dropCreation drops the entry of an async create that is through, or leaves
+// that to the last delete that met it and still runs. Call with pendingMu held.
+func (s *ContainerServer) dropCreation(username string, p *PendingCreation) {
+	if p.deletes > 0 {
+		p.ended, p.Error = true, nil
+		return
+	}
+	if s.pendingCreations[username] == p {
 		delete(s.pendingCreations, username)
 	}
 }
@@ -2442,7 +2439,7 @@ func (s *ContainerServer) finishPublishedCreation(username string, read *Pending
 		return
 	}
 	if cur.Cancelled {
-		delete(s.pendingCreations, username)
+		s.dropCreation(username, cur)
 		log.Printf("Async container creation for %q cancelled by delete request while it was being published", username)
 		return
 	}
@@ -2475,8 +2472,9 @@ type creationClaim struct {
 	newerPeer  string
 	// kept: an earlier delete that met the create has succeeded.
 	kept bool
-	// counted: the create waits for this delete.
-	counted bool
+	// awaited: the create waits for this delete to be decided. counted: its
+	// entry stays until this delete ends.
+	awaited, counted bool
 }
 
 // newerCreatePeer returns the backend that a create newer than the user's
@@ -2492,8 +2490,8 @@ func (s *ContainerServer) newerCreatePeer(username string) string {
 
 // claimCreation cancels the user's in-flight create and reads it in one locked
 // step: the creating goroutine may drop a cancelled entry at any moment. Until
-// endClaim, that goroutine waits for the delete once it has finished; a create
-// that has finished already does not.
+// decideClaim, that goroutine waits for the delete once it has finished; one
+// that has finished already does not. Until releaseClaim the entry stays.
 func (s *ContainerServer) claimCreation(username string) creationClaim {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
@@ -2503,30 +2501,30 @@ func (s *ContainerServer) claimCreation(username string) creationClaim {
 	}
 	claim := creationClaim{now: !p.Cancelled, entry: p, superseded: p.superseded, newerPeer: p.newerPeer, kept: p.cancelKept}
 	p.Cancelled = true
+	if claim.counted = !p.acted || p.ended; claim.counted {
+		p.deletes++
+	}
 	if p.finished {
 		p.lateCancel = p.lateCancel || claim.now
 		return claim
 	}
-	claim.counted = true
-	if p.deletes == 0 {
-		p.deletesEnded = make(chan struct{})
-	}
-	p.deletes++
+	claim.awaited = true
+	p.undecided++
 	return claim
 }
 
-// endClaim ends what claimCreation began, for the delete numbered seq. In one
-// locked step it records the result and lets the create go on, so that the
-// create decides on what this delete did (#4924). deletedHere says that a box
-// made here before is gone, and ok that the delete reports success. Either
-// makes the cancellation final: no other delete's refusal reverts it.
-func (s *ContainerServer) endClaim(claim creationClaim, username string, seq uint64, deletedHere, ok bool) {
+// decideClaim records what the delete numbered seq did and lets the create go
+// on, in one locked step, so that the create acts on this result (#4924).
+// deletedHere says that a box made here before is gone, and ok that the delete
+// reports success. Either makes the cancellation final: no other delete's
+// refusal reverts it. With neither the delete did nothing.
+func (s *ContainerServer) decideClaim(claim *creationClaim, username string, seq uint64, deletedHere, ok bool) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
-	if p := s.pendingCreations[username]; deletedHere && p != nil && seq > p.deletedSeq {
-		p.deletedSeq = seq
+	cur, p := s.pendingCreations[username], claim.entry
+	if deletedHere && cur != nil && seq > cur.deletedSeq {
+		cur.deletedSeq = seq
 	}
-	p := claim.entry
 	if p == nil {
 		return
 	}
@@ -2535,21 +2533,33 @@ func (s *ContainerServer) endClaim(claim creationClaim, username string, seq uin
 		p.Cancelled = true
 		p.boxDeleted = p.boxDeleted || deletedHere
 		p.cancelKept = p.cancelKept || ok
-		// It failed while this delete ran: its ERROR ends with the delete.
-		if p.Done && p.Error != nil && s.pendingCreations[username] == p {
-			delete(s.pendingCreations, username)
+		// The create ended without waiting for this delete: what it recorded
+		// goes, its failure too.
+		if p.Done && claim.counted {
+			s.dropCreation(username, p)
 		}
 	}
-	if claim.counted {
-		if p.deletes--; p.deletes == 0 {
-			close(p.deletesEnded)
-		}
+	if claim.awaited {
+		claim.awaited = false
+		p.undecided--
+		p.wakeUp()
 	}
 }
 
-// releaseClaim is endClaim for a delete that did nothing.
+// releaseClaim ends what claimCreation began, when the delete has ended.
 func (s *ContainerServer) releaseClaim(claim creationClaim) {
-	s.endClaim(claim, "", 0, false, false)
+	s.decideClaim(&claim, "", 0, false, false)
+	if !claim.counted {
+		return
+	}
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	p := claim.entry
+	p.deletes--
+	p.wakeUp()
+	if p.ended {
+		s.dropCreation(p.Username, p)
+	}
 }
 
 // lockPendingAfterDeletes marks the user's async create as finished and locks
@@ -2559,19 +2569,28 @@ func (s *ContainerServer) releaseClaim(claim creationClaim) {
 // (#4894). The lock is kept from the check on, so that no delete comes in
 // between. A delete that comes later is not waited for, so the wait ends with
 // the longest of those deletes, however many follow (#4924).
-func (s *ContainerServer) lockPendingAfterDeletes(username string) {
+//
+// made says that the create made its box. A cancelled create removes that box
+// at once, beside the delete's cleanup. Where it has to leave it, because it
+// may be a newer create's, it waits for the cleanup too: that newer create may
+// still fail, and the box would live on while the cleanup strips it.
+func (s *ContainerServer) lockPendingAfterDeletes(username string, made bool) {
 	for {
 		s.pendingMu.Lock()
 		p := s.pendingCreations[username]
-		if p != nil {
-			p.finished = true
-		}
-		if p == nil || p.deletes == 0 {
+		if p == nil {
 			return
 		}
-		ended := p.deletesEnded
+		p.finished = true
+		leaves := made && p.endedByDelete() && p.boxIsNewer()
+		if p.undecided == 0 && (p.deletes == 0 || !leaves) {
+			p.acted = true
+			return
+		}
+		wake := make(chan struct{})
+		p.wake = wake
 		s.pendingMu.Unlock()
-		<-ended
+		<-wake
 	}
 }
 
@@ -2601,7 +2620,7 @@ func (s *ContainerServer) beginForwardedCreate(username string) func() {
 func (s *ContainerServer) newerCreateUnderWay(p *PendingCreation) bool {
 	s.pendingMu.RLock()
 	defer s.pendingMu.RUnlock()
-	return p.localRunning > 0 || p.forwardRunning > 0 || p.localMadeSeq > p.deletedSeq || p.superseded
+	return p.boxIsNewer() || p.forwardRunning > 0 || p.superseded
 }
 
 // uncancelPendingCreation reverts a cancellation whose delete then failed, so
@@ -2640,93 +2659,27 @@ func (s *ContainerServer) uncancelPendingCreation(username string, cancelled boo
 // left in place — it's harmless after step 2 (no renewal attempts) and
 // avoids a "force" mode that the caller probably doesn't want.
 func (s *ContainerServer) cascadeContainerCleanup(ctx context.Context, containerName, username string) {
-	gone := s.boxGone(containerName, username)
-	gone.grantsRemoved() // a box that moved away keeps its grants
-	s.cascadeGoneBox(ctx, gone)
-}
-
-// goneBox is a box that this daemon has deleted and still has to clean up after.
-// Its name may be a new box's by now.
-type goneBox struct {
-	containerName, username string
-	accountRemoved          func() // call once its host account is removed
-	accountGone             func() // if set, runs after that, beside the stores
-	grantsRemoved           func() // call once its collaborators are removed
-	routesListed            func() // call once its routes and ports are read
-}
-
-// boxGone records that the box is deleted. Call it before anything that waits
-// for the delete goes on: until the cleanup has removed the box's host account,
-// a new box of the user does not get one, and until it has removed the box's
-// collaborators a new box has none and gets none.
-func (s *ContainerServer) boxGone(containerName, username string) *goneBox {
-	return &goneBox{
-		containerName: containerName, username: username,
-		accountRemoved: s.accountRemovals.begin(username), grantsRemoved: s.grantRemovals.begin(username),
-		routesListed: s.routeListings.begin(containerName),
-	}
-}
-
-// cascadeGoneBox is cascadeContainerCleanup for a box recorded before. The host
-// account is removed beside the other steps, so that a new box's account does
-// not wait for a store that hangs.
-func (s *ContainerServer) cascadeGoneBox(ctx context.Context, gone *goneBox) {
-	containerName, username := gone.containerName, gone.username
-	accountDone := make(chan struct{})
-	go func() {
-		defer close(accountDone)
-		// 3. Host user. DeleteJumpServerAccount is idempotent (no-op if the
-		//    user doesn't exist), so calling it when there isn't one is fine.
-		if err := deleteJumpServerAccount(username, false); err != nil {
-			log.Printf("[delete-cascade] delete host user %q failed: %v (manual cleanup: run userdel -r for the account named above)", username, err)
-		} else {
-			log.Printf("[delete-cascade] removed host user %q", username)
-		}
-		gone.accountRemoved()
-		if gone.accountGone != nil {
-			gone.accountGone()
-		}
-	}()
-	defer func() { <-accountDone }()
-
-	// What is the old box's is read first, and what is removed is that, unless
-	// it was saved again since. Until it is read, this daemon saves no route
-	// or port for a new box of the name (waitOldRoutesListed).
-	//
 	// 1. Route store: enumerate this container's routes and drop each.
 	//    Skip if routeStore was never wired (daemon without app-hosting).
-	var routes []*app.RouteRecord
 	if s.routeStore != nil {
-		var err error
-		if routes, err = s.routeStore.ListByContainer(ctx, containerName); err != nil {
+		routes, err := s.routeStore.ListByContainer(ctx, containerName)
+		if err != nil {
 			log.Printf("[delete-cascade] list routes for %q failed: %v", containerName, err)
 		}
-	}
-	//     While the passthrough store is required but absent (degraded start,
-	//     #3333) the box is remembered and 2b runs when it installs (#3407).
-	pt := s.passthroughStoreForCascade(containerName)
-	var ports []*network.PassthroughRecord
-	if pt != nil {
-		var err error
-		if ports, err = pt.ListByContainer(ctx, containerName); err != nil {
-			log.Printf("[delete-cascade] list passthrough routes for %q failed: %v", containerName, err)
-		}
-	}
-	gone.routesListed()
+		for _, r := range routes {
+			if err := s.routeStore.Delete(ctx, r.FullDomain); err != nil {
+				log.Printf("[delete-cascade] delete route %q failed: %v", r.FullDomain, err)
+				continue
+			}
+			log.Printf("[delete-cascade] removed route %q (RouteSyncJob will reap Caddy entry)", r.FullDomain)
 
-	for _, r := range routes {
-		if err := s.routeStore.DeleteUnlessSavedAgain(ctx, r); err != nil {
-			log.Printf("[delete-cascade] delete route %q failed: %v", r.FullDomain, err)
-			continue
-		}
-		log.Printf("[delete-cascade] removed route %q (RouteSyncJob will reap Caddy entry)", r.FullDomain)
-
-		// 2. TLS subject: only if we also have a proxy manager.
-		if s.proxyManager != nil {
-			if err := s.proxyManager.RemoveTLSSubject(r.FullDomain); err != nil {
-				log.Printf("[delete-cascade] remove TLS subject %q failed: %v", r.FullDomain, err)
-			} else {
-				log.Printf("[delete-cascade] removed TLS automation subject %q", r.FullDomain)
+			// 2. TLS subject: only if we also have a proxy manager.
+			if s.proxyManager != nil {
+				if err := s.proxyManager.RemoveTLSSubject(r.FullDomain); err != nil {
+					log.Printf("[delete-cascade] remove TLS subject %q failed: %v", r.FullDomain, err)
+				} else {
+					log.Printf("[delete-cascade] removed TLS automation subject %q", r.FullDomain)
+				}
 			}
 		}
 	}
@@ -2736,8 +2689,18 @@ func (s *ContainerServer) cascadeGoneBox(ctx context.Context, gone *goneBox) {
 	//     forever — a later recipe deploy wanting that same port fails with
 	//     a stale "already claimed" conflict against a container that no
 	//     longer exists.
-	if err := removeListedPassthroughRoutes(ctx, pt, ports); err != nil {
-		log.Printf("[delete-cascade] passthrough routes for %q: %v", containerName, err)
+	//     While the store is required but absent (degraded start, #3333)
+	//     the box is remembered and this step runs when it installs (#3407).
+	if pt := s.passthroughStoreForCascade(containerName); pt != nil {
+		cascadePassthroughRoutes(ctx, pt, containerName)
+	}
+
+	// 3. Host user. DeleteJumpServerAccount is idempotent (no-op if the
+	//    user doesn't exist), so calling it when there isn't one is fine.
+	if err := container.DeleteJumpServerAccount(username, false); err != nil {
+		log.Printf("[delete-cascade] delete host user %q failed: %v (manual cleanup: run userdel -r for the account named above)", username, err)
+	} else {
+		log.Printf("[delete-cascade] removed host user %q", username)
 	}
 }
 
@@ -2750,15 +2713,8 @@ func (s *ContainerServer) cascadeGoneBox(ctx context.Context, gone *goneBox) {
 // share mu with the install. In memory only: a daemon restarted inside the
 // window loses the list.
 type collabSkippedDeletes struct {
-	mu    sync.Mutex
-	boxes []skippedGrants
-}
-
-// skippedGrants is an owner whose deleted box still has its grants; removed is
-// called once they are gone.
-type skippedGrants struct {
-	owner   string
-	removed func()
+	mu     sync.Mutex
+	owners []string
 }
 
 // removeCollaboratorGrants drops every collaborator grant on a deleted box,
@@ -2768,25 +2724,25 @@ type skippedGrants struct {
 // owner for the install to replay. Best-effort like the rest of the cascade;
 // a failure is logged with what to clean up by hand.
 //
-// A new box of that name may exist by now. It has no grants of its own yet:
-// this daemon adds none until removed is called, which is when the removal has
-// ended, by the replay if it is left to that (#4924).
-func (s *ContainerServer) removeCollaboratorGrants(owner string, removed func()) {
+// Not serialized with a create: an AddCollaborator on a new box of the same
+// name that lands between the list and the bulk delete in
+// RemoveAllCollaborators is removed with the old grants. The delete is
+// synchronous and a new box must be running before a collaborator can be
+// added, so the window is narrow; it is noted, not locked.
+func (s *ContainerServer) removeCollaboratorGrants(owner string) {
 	s.collabSkipped.mu.Lock()
 	cm := s.loadCollaboratorManager()
 	if cm == nil {
 		if s.collaboratorsPending.Load() {
-			s.collabSkipped.boxes = append(s.collabSkipped.boxes, skippedGrants{owner: owner, removed: removed})
+			s.collabSkipped.owners = append(s.collabSkipped.owners, owner)
 			log.Printf("[delete-cascade] collaborator store not installed yet; collaborator grants for %q are removed when it installs", owner)
 		} else {
 			log.Printf("[delete-cascade] no collaborator store on this daemon; no collaborator grants to remove for %q", owner)
-			removed()
 		}
 		s.collabSkipped.mu.Unlock()
 		return
 	}
 	s.collabSkipped.mu.Unlock()
-	defer removed()
 	s.dropCollaboratorGrants(cm, owner, "[delete-cascade]")
 }
 
@@ -2794,7 +2750,7 @@ func (s *ContainerServer) removeCollaboratorGrants(owner string, removed func())
 func (s *ContainerServer) dropCollaboratorGrants(cm *container.CollaboratorManager, owner, tag string) {
 	remove := s.removeGrantsFn
 	if remove == nil {
-		remove = (*container.CollaboratorManager).RemoveAllCollaborators
+		remove = func(cm *container.CollaboratorManager, owner string) error { return cm.RemoveAllCollaborators(owner) }
 	}
 	if err := remove(cm, owner); err != nil {
 		log.Printf("Warning: %s remove collaborator grants for %q failed: %v (rows for box %q remain; remove them with `containarium collaborator remove` before a box of that name is created again)", tag, owner, err, owner+"-container")
@@ -3577,10 +3533,6 @@ func (s *ContainerServer) AdoptMigratedContainer(ctx context.Context, req *pb.Ad
 		return nil, err
 	}
 
-	if err := s.waitAccountRemoved(ctx, req.Username); err != nil {
-		return nil, err
-	}
-
 	// Host-side jump-server account. EnsureJumpServerAccount handles
 	// the idempotent case so re-running this RPC won't error.
 	if err := container.EnsureJumpServerAccount(req.Username); err != nil {
@@ -3920,10 +3872,6 @@ func (s *ContainerServer) AddSSHKey(ctx context.Context, req *pb.AddSSHKeyReques
 		return nil, err
 	}
 
-	if err := s.waitAccountRemoved(ctx, req.Username); err != nil {
-		return nil, err
-	}
-
 	// Heal a box created before #2489 without SSH keys: it has a container but
 	// no host-side jump account, so AddAuthorizedKey would refuse it forever
 	// ("host user ... does not exist"). The tenant is already authorized above
@@ -4009,10 +3957,6 @@ func (s *ContainerServer) SetSSHKeys(ctx context.Context, req *pb.SetSSHKeysRequ
 			return nil, status.Errorf(codes.InvalidArgument, "ssh_public_keys[%d]: %v", i, err)
 		}
 		fingerprints[rec.Fingerprint] = true
-	}
-
-	if err := s.waitAccountRemoved(ctx, req.Username); err != nil {
-		return nil, err
 	}
 
 	// Same heal as AddSSHKey for a box created without a host account.
@@ -6375,9 +6319,6 @@ func (s *ContainerServer) localBackendHealthy() bool {
 func (s *ContainerServer) SetRouteCleanupDeps(routeStore routeLister, proxyManager *app.ProxyManager) {
 	s.routeStore = routeStore
 	s.proxyManager = proxyManager
-	if live, ok := routeStore.(*liveRouteStore); ok && live != nil {
-		live.beforeSave = s.waitOldRoutesListed
-	}
 }
 
 // SetPassthroughCleanupDep wires the passthrough store so DeleteContainer can
@@ -6393,19 +6334,15 @@ func (s *ContainerServer) SetPassthroughCleanupDep(store network.PassthroughStor
 // collaborator operations, then removes the grants of every box deleted while
 // it was pending (removeCollaboratorGrants).
 func (s *ContainerServer) SetCollaboratorManager(cm *container.CollaboratorManager) {
-	if cm != nil {
-		cm.SetOldGrants(s.grantRemovals.busy)
-	}
 	s.collabSkipped.mu.Lock()
 	s.collaboratorManager.Store(cm)
-	var skipped []skippedGrants
+	var skipped []string
 	if cm != nil {
-		skipped, s.collabSkipped.boxes = s.collabSkipped.boxes, nil
+		skipped, s.collabSkipped.owners = s.collabSkipped.owners, nil
 	}
 	s.collabSkipped.mu.Unlock()
-	for _, b := range skipped {
-		s.dropCollaboratorGrants(cm, b.owner, "[collaborator-replay]")
-		b.removed()
+	for _, owner := range skipped {
+		s.dropCollaboratorGrants(cm, owner, "[collaborator-replay]")
 	}
 }
 
@@ -6523,9 +6460,6 @@ func (s *ContainerServer) AddCollaborator(ctx context.Context, req *pb.AddCollab
 
 	collab, err := collabMgr.AddCollaborator(req.OwnerUsername, req.CollaboratorUsername, sshKeys, req.GrantSudo, req.GrantContainerRuntime)
 	if err != nil {
-		if errors.Is(err, container.ErrOldGrants) {
-			return nil, status.Errorf(codes.Unavailable, "failed to add collaborator: %v", err)
-		}
 		return nil, fmt.Errorf("failed to add collaborator: %w", err)
 	}
 	s.registerCollaboratorKeys(ctx, collab.AccountName, sshKeys)

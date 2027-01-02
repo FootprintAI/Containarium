@@ -43,9 +43,6 @@ type Manager struct {
 	// nicGuard, when non-nil, guards a new container's NIC between create
 	// and start (see NICGuard). Nil = no hook.
 	nicGuard NICGuard
-	// hostAccountBusy, when non-nil, says that the host account of a deleted
-	// box of this user is still being removed. See SetHostAccountBusy.
-	hostAccountBusy func(username string) bool
 	// nameCache backs ExistingContainerNames — see its doc comment.
 	nameCache containerNameCache
 	// nameCacheTTL overrides existingContainerNamesCacheTTL. Zero (the
@@ -57,12 +54,6 @@ type Manager struct {
 	// hold, and the reconcile passes. See lockBox in stop_autostart.go.
 	autostartLocks sync.Map // container name -> *sync.Mutex
 }
-
-// SetHostAccountBusy makes Create leave out its host account step for a user
-// while busy says so, rather than use an account that is about to go or wait for
-// a removal that may hang (#4924). Whoever sets it makes the account, with the
-// create's keys, once the removal has ended. Call it before serving.
-func (m *Manager) SetHostAccountBusy(busy func(username string) bool) { m.hostAccountBusy = busy }
 
 // defaultCloudInitWait is installPackages' production wait when cloud-init
 // is present (Manager.cloudInitWait unset).
@@ -463,18 +454,10 @@ func (m *Manager) Create(opts CreateOptions) (*incus.ContainerInfo, error) {
 	// Whether the account was already there decides, on a failed create,
 	// whether it is ours to remove (#2850). Read before the goroutine starts so
 	// the answer cannot be "yes" only because the goroutine got there first.
-	// And after the busy check: an account whose removal ends in between is
-	// gone, and the one made below is ours.
-	accountBusy := m.hostAccountBusy != nil && m.hostAccountBusy(opts.Username)
 	accountPreexisted := userExistsFn(opts.Username)
 
 	var jumpAccountDone chan error
-	if accountBusy {
-		// The account there is the old box's: not this create's to use, and
-		// not its to remove if it fails.
-		accountPreexisted = true
-		log.Printf("[create] %q: the host account of the user's deleted box is still being removed; the caller makes the new one after that", containerName)
-	} else if len(opts.SSHKeys) > 0 {
+	if len(opts.SSHKeys) > 0 {
 		jumpAccountDone = make(chan error, 1)
 		go func() {
 			jumpAccountDone <- m.timed(StageJumpAccount, func() error {

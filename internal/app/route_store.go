@@ -44,8 +44,6 @@ type RouteRecord struct {
 	CreatedBy     string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
-	// SaveID changes with every Save. Set by ListByContainer only.
-	SaveID string
 }
 
 // RouteStore handles persistent storage of routes using PostgreSQL
@@ -116,10 +114,6 @@ func (s *RouteStore) initSchema(ctx context.Context) error {
 			created_at TIMESTAMP NOT NULL DEFAULT NOW(),
 			updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 		);
-
-		-- A new value on every save: it tells whether a row was saved again
-		-- since it was read.
-		ALTER TABLE routes ADD COLUMN IF NOT EXISTS save_id UUID NOT NULL DEFAULT gen_random_uuid();
 
 		CREATE INDEX IF NOT EXISTS idx_routes_subdomain ON routes(subdomain);
 		CREATE INDEX IF NOT EXISTS idx_routes_active ON routes(active);
@@ -200,8 +194,7 @@ func (s *RouteStore) Save(ctx context.Context, route *RouteRecord) error {
 			description = EXCLUDED.description,
 			active = EXCLUDED.active,
 			created_by = COALESCE(NULLIF(routes.created_by, ''), EXCLUDED.created_by),
-			updated_at = EXCLUDED.updated_at,
-			save_id = gen_random_uuid()
+			updated_at = EXCLUDED.updated_at
 		RETURNING id
 	`
 
@@ -343,20 +336,6 @@ func (s *RouteStore) Delete(ctx context.Context, fullDomain string) error {
 	return nil
 }
 
-// DeleteUnlessSavedAgain is Delete for a route as ListByContainer returned it.
-// One saved again since, for a new box of the same name, stays
-// (ErrRouteNotFound): the database checks it, however late this runs (#4924).
-func (s *RouteStore) DeleteUnlessSavedAgain(ctx context.Context, listed *RouteRecord) error {
-	result, err := s.pool.Exec(ctx, "DELETE FROM routes WHERE full_domain = $1 AND save_id = $2", listed.FullDomain, listed.SaveID)
-	if err != nil {
-		return fmt.Errorf("failed to delete route: %w", err)
-	}
-	if result.RowsAffected() == 0 {
-		return ErrRouteNotFound
-	}
-	return nil
-}
-
 // ListByContainer returns every route whose ContainerName matches.
 // Used by the container-delete cascade so a deleted container doesn't
 // leave dangling routes in the store (which RouteSyncJob would otherwise
@@ -366,7 +345,7 @@ func (s *RouteStore) ListByContainer(ctx context.Context, containerName string) 
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, subdomain, full_domain, target_ip, target_port, protocol,
 			COALESCE(container_name, ''), app_id, COALESCE(description, ''), active,
-			created_by, created_at, updated_at, save_id
+			created_by, created_at, updated_at
 		FROM routes
 		WHERE container_name = $1
 		ORDER BY created_at ASC
@@ -393,7 +372,6 @@ func (s *RouteStore) ListByContainer(ctx context.Context, containerName string) 
 			&route.CreatedBy,
 			&route.CreatedAt,
 			&route.UpdatedAt,
-			&route.SaveID,
 		); err != nil {
 			return nil, fmt.Errorf("scan route: %w", err)
 		}

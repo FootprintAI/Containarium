@@ -3,7 +3,6 @@ package network
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -408,53 +407,5 @@ func TestPassthroughStore_SchemaInitIsRepeatable(t *testing.T) {
 	if _, err := store.GetByPortProtocol(ctx, base, "tcp"); err != nil {
 		t.Errorf("the route did not survive a schema re-init (%v) — a restart would drop every "+
 			"published port", err)
-	}
-}
-
-// The cleanup of a deleted box removes the routes it read, whatever their date,
-// and not one that was saved again since, for a new box of the name (#4924).
-func TestPassthroughStore_DeleteUnlessSavedAgain(t *testing.T) {
-	ctx := context.Background()
-	store, base := newPassthroughStoreForTest(t)
-	box := fmt.Sprintf("again-%d", base)
-	for name, tc := range map[string]struct {
-		dated       time.Duration
-		again, kept bool
-	}{
-		"saved before":                         {},
-		"saved with a date in the future":      {dated: time.Hour},
-		"saved with a date some seconds ahead": {dated: 3 * time.Second},
-		"saved again":                          {again: true, kept: true},
-		"saved again with an older date":       {dated: time.Hour, again: true, kept: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			save := func() {
-				t.Helper()
-				if err := store.Save(ctx, &PassthroughRecord{ExternalPort: base, Protocol: "tcp", TargetIP: "10.0.0.10", TargetPort: 80, ContainerName: box, Active: true}); err != nil {
-					t.Fatalf("Save: %v", err)
-				}
-			}
-			save()
-			if _, err := store.(*postgresPassthroughStore).pool.Exec(ctx, "UPDATE passthrough_routes SET updated_at = updated_at + $2 WHERE external_port = $1", base, tc.dated); err != nil {
-				t.Fatal(err)
-			}
-			listed, err := store.ListByContainer(ctx, box)
-			if err != nil || len(listed) != 1 {
-				t.Fatalf("listed %d (%v), want 1", len(listed), err)
-			}
-			// Switching it on or off does not make it another one.
-			if err := store.SetActive(ctx, base, "tcp", false); err != nil {
-				t.Fatal(err)
-			}
-			if tc.again {
-				save()
-			}
-			if err := store.DeleteUnlessSavedAgain(ctx, listed[0]); errors.Is(err, ErrPassthroughNotFound) != tc.kept || (err != nil) != tc.kept {
-				t.Errorf("delete: %v, want it kept: %v", err, tc.kept)
-			}
-			if _, err := store.GetByPortProtocol(ctx, base, "tcp"); (err == nil) != tc.kept {
-				t.Errorf("after it: %v, want it kept: %v", err, tc.kept)
-			}
-		})
 	}
 }

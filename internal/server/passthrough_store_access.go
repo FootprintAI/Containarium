@@ -147,6 +147,15 @@ func (s *ContainerServer) installPassthroughStore(ctx context.Context, st networ
 	return replayed, failed
 }
 
+// cascadePassthroughRoutes deletes every passthrough route containerName
+// owns; the sync job reaps the host rules. Best-effort, like the rest of the
+// delete cascade.
+func cascadePassthroughRoutes(ctx context.Context, pt network.PassthroughStore, containerName string) {
+	if err := removePassthroughRoutes(ctx, pt, containerName); err != nil {
+		log.Printf("[delete-cascade] passthrough routes for %q: %v", containerName, err)
+	}
+}
+
 // removePassthroughRoutes deletes every route containerName owns, carrying on
 // past a failed delete, and returns the failures joined (nil when all gone).
 func removePassthroughRoutes(ctx context.Context, pt network.PassthroughStore, containerName string) error {
@@ -154,13 +163,9 @@ func removePassthroughRoutes(ctx context.Context, pt network.PassthroughStore, c
 	if err != nil {
 		return fmt.Errorf("list passthrough routes: %w", err)
 	}
-	return removeListedPassthroughRoutes(ctx, pt, routes)
-}
-
-func removeListedPassthroughRoutes(ctx context.Context, pt network.PassthroughStore, routes []*network.PassthroughRecord) error {
 	var errs []error
 	for _, r := range routes {
-		if err := pt.DeleteUnlessSavedAgain(ctx, r); err != nil {
+		if err := pt.Delete(ctx, r.ExternalPort, r.Protocol); err != nil {
 			errs = append(errs, fmt.Errorf("delete passthrough route %d/%q: %w", r.ExternalPort, r.Protocol, err))
 			continue
 		}
@@ -168,18 +173,4 @@ func removeListedPassthroughRoutes(ctx context.Context, pt network.PassthroughSt
 			r.ExternalPort, r.Protocol)
 	}
 	return errors.Join(errs...)
-}
-
-// gatedPassthroughStore is the store as the route RPCs get it: beforeSave holds
-// back or refuses a save for a container, as liveRouteStore's does.
-type gatedPassthroughStore struct {
-	network.PassthroughStore
-	beforeSave func(ctx context.Context, containerName string) error
-}
-
-func (g gatedPassthroughStore) Save(ctx context.Context, route *network.PassthroughRecord) error {
-	if err := g.beforeSave(ctx, route.ContainerName); err != nil {
-		return err
-	}
-	return g.PassthroughStore.Save(ctx, route)
 }

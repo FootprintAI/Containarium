@@ -42,11 +42,7 @@ func boxToDelete(t *testing.T) (*failedCreateHost, *grantRemovals) {
 // the delete cascade carries on rather than panic.
 func TestRemoveCollaboratorGrants_NoManager(t *testing.T) {
 	s := &ContainerServer{}
-	ended := false
-	s.removeCollaboratorGrants("alice", func() { ended = true })
-	if !ended {
-		t.Error("the removal does not end")
-	}
+	s.removeCollaboratorGrants("alice")
 }
 
 // B2: deleting a box removes its collaborator grants, so a box later created

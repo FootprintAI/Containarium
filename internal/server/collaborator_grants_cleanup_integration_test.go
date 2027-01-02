@@ -7,13 +7,8 @@ import (
 	"os"
 	"testing"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
-	"github.com/footprintai/containarium/internal/auth"
 	"github.com/footprintai/containarium/internal/collaborator"
 	"github.com/footprintai/containarium/pkg/core/container"
-	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 // realGrantStore opens the collaborator store on CONTAINARIUM_TEST_DSN with
@@ -107,55 +102,4 @@ func TestDeleteContainer_PendingStoreReplaysRowRemovalInPostgres(t *testing.T) {
 	cm := container.NewCollaboratorManager(h.s.GetManager(), st)
 	h.s.SetCollaboratorManager(cm)
 	wantNoInheritedGrants(t, cm, st)
-}
-
-// A new box of the same name can exist while the old one is still cleaned up.
-// The old box's collaborators are none of its, and it gets its own once they
-// are removed (#4924).
-func TestDeleteContainer_ANewBoxHasNoneOfTheOldCollaborators(t *testing.T) {
-	st := realGrantStore(t)
-	h := newFailedCreateHost(t, true)
-	h.instances[aliceBox] = true
-	s := h.s
-	s.SetCollaboratorManager(container.NewCollaboratorManager(s.GetManager(), st))
-	grantBob(t, st)
-	bob := auth.ContextWithTestSubject(context.Background(), "bob")
-	if err := s.authorizeBoxMember(bob, "alice"); err != nil {
-		t.Fatalf("before the delete: %v", err)
-	}
-
-	prev := deleteJumpServerAccount
-	removing, remove := make(chan struct{}), make(chan struct{})
-	deleteJumpServerAccount = func(string, bool) error { close(removing); <-remove; return nil }
-	t.Cleanup(func() { deleteJumpServerAccount = prev })
-	done := make(chan error, 1)
-	go func() { done <- deleteAlice(s) }()
-	<-removing
-	if err := s.authorizeBoxMember(bob, "alice"); status.Code(err) != codes.PermissionDenied {
-		t.Errorf("an old collaborator while the cleanup runs: %v, want PermissionDenied", err)
-	}
-	close(remove)
-	if err := <-done; err != nil {
-		t.Fatalf("delete: %v", err)
-	}
-	wantNoInheritedGrants(t, s.loadCollaboratorManager(), st)
-	grantBob(t, st)
-	if err := s.authorizeBoxMember(bob, "alice"); err != nil {
-		t.Errorf("the new box's own collaborator after the cleanup: %v", err)
-	}
-}
-
-// An add meanwhile asks the caller to try again.
-func TestAddCollaborator_WaitsForTheOldOnesRemoval(t *testing.T) {
-	st := realGrantStore(t)
-	h := newFailedCreateHost(t, true)
-	h.instances[aliceBox] = true
-	h.s.SetCollaboratorManager(container.NewCollaboratorManager(h.s.GetManager(), st))
-	end := h.s.grantRemovals.begin("alice")
-	defer end()
-	_, err := h.s.AddCollaborator(adminCtx(), &pb.AddCollaboratorRequest{
-		OwnerUsername: "alice", CollaboratorUsername: "bob", SshPublicKeys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f bob"}})
-	if status.Code(err) != codes.Unavailable {
-		t.Errorf("add = %v, want Unavailable", err)
-	}
 }

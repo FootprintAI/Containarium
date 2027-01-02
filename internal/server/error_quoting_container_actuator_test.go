@@ -136,7 +136,7 @@ func TestCloudActuator_ErrorsQuoteTheBoxName(t *testing.T) {
 
 type failingDeletePassthroughStore struct{ *fakePassthroughStore }
 
-func (failingDeletePassthroughStore) DeleteUnlessSavedAgain(context.Context, *network.PassthroughRecord) error {
+func (failingDeletePassthroughStore) Delete(context.Context, int, string) error {
 	return errors.New("store unavailable")
 }
 
