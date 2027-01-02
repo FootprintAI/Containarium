@@ -49,7 +49,6 @@
 #define MODE_MASK        3
 #define FLAG_EXEC_ALLOW  4
 #define FMODE_WRITE      2
-#define FMODE_BACKING    (1 << 25) /* opened on behalf of another file, as overlayfs does */
 #define PROT_READ        1
 #define PROT_EXEC        4
 #define READ_IMPLIES_EXEC 0x0400000 /* a task personality flag */
@@ -64,11 +63,9 @@
 
 struct super_block { __u32 s_dev; unsigned long s_iflags; } __attribute__((preserve_access_index));
 struct vfsmount { int mnt_flags; struct super_block *mnt_sb; } __attribute__((preserve_access_index));
-struct dentry { struct inode *d_inode; } __attribute__((preserve_access_index));
-struct path { struct vfsmount *mnt; struct dentry *dentry; } __attribute__((preserve_access_index));
+struct path { struct vfsmount *mnt; } __attribute__((preserve_access_index));
 struct inode { struct super_block *i_sb; unsigned long i_ino; } __attribute__((preserve_access_index));
 struct file { unsigned int f_mode; struct inode *f_inode; struct path f_path; } __attribute__((preserve_access_index));
-struct backing_file { struct file file; struct path user_path; } __attribute__((preserve_access_index));
 struct linux_binprm { struct file *file; } __attribute__((preserve_access_index));
 struct mm_struct { struct file *exe_file; } __attribute__((preserve_access_index));
 struct task_struct { struct mm_struct *mm; unsigned int personality; } __attribute__((preserve_access_index));
@@ -217,7 +214,7 @@ static __always_inline bool exe_allowed(const struct inode_key *k)
 // file that is not admitted, mapping one executable (so "ld.so ./copy" is no way
 // round), and opening an admitted file for writing (so its content stays what
 // was admitted).
-static __always_inline int decide_on(struct file *f, struct inode *inode, __u32 hook)
+static __always_inline int decide(struct file *f, __u32 hook)
 {
 	__u64 cg = 0;
 	__u32 val = cgroup_mode(&cg);
@@ -230,8 +227,8 @@ static __always_inline int decide_on(struct file *f, struct inode *inode, __u32 
 
 	struct inode_key k = {};
 	k.cgroup_id = cg;
-	k.dev = BPF_CORE_READ(inode, i_sb, s_dev);
-	k.ino = BPF_CORE_READ(inode, i_ino);
+	k.dev = BPF_CORE_READ(f, f_inode, i_sb, s_dev);
+	k.ino = BPF_CORE_READ(f, f_inode, i_ino);
 
 	// The deny list. A listing names the operations it governs: a file listed
 	// for EXEC only stays readable. (A file listed for OPEN cannot be executed
@@ -260,11 +257,6 @@ refuse:
 	return mode == MODE_DENY ? -EPERM : 0;
 }
 
-static __always_inline int decide(struct file *f, __u32 hook)
-{
-	return decide_on(f, BPF_CORE_READ(f, f_inode), hook);
-}
-
 SEC("fmod_ret/security_file_open")
 int BPF_PROG(deny_open, struct file *file, int ret)
 {
@@ -279,18 +271,6 @@ int BPF_PROG(deny_exec, struct linux_binprm *bprm, int ret)
 	if (ret)
 		return ret;
 	return decide(BPF_CORE_READ(bprm, file), HOOK_EXEC);
-}
-
-// The inode of the file the process opened, for the file behind a mapping. Under
-// overlayfs that is a backing file on the underlying file system, while the
-// admitted key is the overlay's. Since 6.8 the opened path is user_path; before
-// that it is the backing file's own f_path.
-static __always_inline struct inode *mapped_inode(struct file *f)
-{
-	struct backing_file *bf = (struct backing_file *)f;
-	if ((BPF_CORE_READ(f, f_mode) & FMODE_BACKING) && bpf_core_field_exists(bf->user_path))
-		return BPF_CORE_READ(bf, user_path.dentry, d_inode);
-	return BPF_CORE_READ(f, f_path.dentry, d_inode);
 }
 
 // Whether security_mmap_file's caller will get an executable mapping. That
@@ -321,7 +301,7 @@ static __always_inline int decide_mprotect(struct vm_area_struct *vma, unsigned 
 	struct file *file = BPF_CORE_READ(vma, vm_file);
 	if (!file)
 		return 0;
-	return decide_on(file, mapped_inode(file), HOOK_MMAP);
+	return decide(file, HOOK_MMAP);
 }
 
 SEC("fmod_ret/security_mmap_file")
