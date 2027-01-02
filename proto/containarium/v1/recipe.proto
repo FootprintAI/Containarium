@@ -149,6 +149,8 @@ message Recipe {
   // so the box uses the platform key (metered, never leaked) instead of one the
   // user supplies. Inert when the daemon holds no key for the provider — the
   // box then comes up unconfigured (self-hosted default).
+  // When the box can't resolve the gateway host, post_start gets
+  // CONTAINARIUM_MODEL_GATEWAY_UNRESOLVED=1 instead of those two variables.
   string model_gateway_provider = 12;
 
   // When set, every deploy of this recipe is gated on a guardrail
