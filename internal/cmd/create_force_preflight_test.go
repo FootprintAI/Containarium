@@ -8,6 +8,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/footprintai/containarium/pkg/core/incus"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 // fakeForceDaemon is a daemon with one existing box ("alice") that records the
@@ -19,7 +22,9 @@ type fakeForceDaemon struct {
 	rejectDryRun bool
 	state        string // alice's state; "" is RUNNING
 	failDelete   bool
-	leavePeerBox bool // the delete clears a failed create and leaves the peer's box
+	peerBox      string // backend that still has a box once an unfinished create is deleted
+	failReread   bool   // the read after that delete cannot be answered
+	failNamed    bool   // a delete that names a backend fails
 	gone         bool
 	srv          *httptest.Server
 }
@@ -39,11 +44,17 @@ func newFakeForceDaemon(t *testing.T) *fakeForceDaemon {
 				_, _ = w.Write([]byte(`{"error":"not found"}`))
 				return
 			}
-			state := d.state
+			state, backend := d.state, ""
 			if state == "" {
-				state = "CONTAINER_STATE_RUNNING"
+				state, backend = "CONTAINER_STATE_RUNNING", d.peerBox
+				if d.failReread {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"error":"backend \"remote\" cannot be reached"}`))
+					return
+				}
 			}
-			_, _ = w.Write([]byte(`{"container":{"name":"alice-container","username":"alice","backendId":"remote","state":"` + state + `"}}`))
+			// As the daemon does, an unfinished create is reported without a backend.
+			_, _ = w.Write([]byte(`{"container":{"name":"alice-container","username":"alice","backendId":"` + backend + `","state":"` + state + `"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/containers":
 			raw, _ := io.ReadAll(r.Body)
 			var body struct {
@@ -52,7 +63,7 @@ func newFakeForceDaemon(t *testing.T) *fakeForceDaemon {
 			_ = json.Unmarshal(raw, &body)
 			if !body.DryRun {
 				d.calls = append(d.calls, "CREATE")
-				if d.leavePeerBox && !d.gone {
+				if d.peerBox != "" && d.peerBox == createBackendID && !d.gone {
 					w.WriteHeader(http.StatusConflict)
 					_, _ = w.Write([]byte(`{"error":"a container for user \"alice\" already exists"}`))
 					return
@@ -68,15 +79,20 @@ func newFakeForceDaemon(t *testing.T) *fakeForceDaemon {
 			}
 			_, _ = w.Write([]byte(`{"dryRun":true,"message":"Dry run: accepted. Nothing was created."}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/containers/alice":
-			d.calls = append(d.calls, "DELETE")
-			if d.failDelete {
+			named := r.URL.Query().Get("backend_id")
+			if named == "" {
+				d.calls = append(d.calls, "DELETE")
+			} else {
+				d.calls = append(d.calls, "DELETE@"+named)
+			}
+			if d.failDelete || (named != "" && d.failNamed) {
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = w.Write([]byte(`{"error":"instance is busy"}`))
 				return
 			}
-			if d.leavePeerBox && d.state == "CONTAINER_STATE_ERROR" {
-				// The failed create is cleared; the peer still has the box.
-				d.state = "CONTAINER_STATE_RUNNING"
+			if d.peerBox != "" && d.state != "" {
+				// The unfinished create is cleared; the peer still has its box.
+				d.state = ""
 			} else {
 				d.gone = true
 			}
@@ -165,27 +181,102 @@ func TestRunCreate_ForceReplacesAFailedCreate(t *testing.T) {
 	}
 }
 
-// #4811: after a create failed on the daemon, the delete `create --force`
-// sends can clear that failure and leave a box of the same user on a peer.
-// Aimed at that peer, the first force run must delete the box that is still
-// there; otherwise the peer refuses the create and nothing is replaced.
+// #4811: when a create failed on the daemon, or still runs there, the delete
+// `create --force` sends ends that create and leaves a box of the same user on
+// a peer. Aimed at that peer, the first force run must delete that box too;
+// otherwise the peer refuses the create and nothing is replaced. The second
+// delete names the backend, and a box anywhere else is left alone.
 func TestRunCreate_ForceAimedAtAPeerDeletesTheBoxLeftAfterAFailedCreate(t *testing.T) {
-	d := newFakeForceDaemon(t)
-	d.state = "CONTAINER_STATE_ERROR"
-	d.leavePeerBox = true
-	savedBackend := createBackendID
-	createBackendID = "remote"
-	defer func() { createBackendID = savedBackend }()
+	for _, tc := range []struct {
+		name       string
+		state      string
+		target     string // --backend-id
+		peerBox    string // the backend with a box once the create is cleared
+		want       string
+		boxRemains bool
+	}{
+		{"failed create", "CONTAINER_STATE_ERROR", "remote", "remote", "GET,DRYRUN,DELETE,GET,DELETE@remote,CREATE", false},
+		{"create in flight", "CONTAINER_STATE_CREATING", "remote", "remote", "GET,DRYRUN,DELETE,GET,DELETE@remote,CREATE", false},
+		{"create provisioning", "CONTAINER_STATE_PROVISIONING", "remote", "remote", "GET,DRYRUN,DELETE,GET,DELETE@remote,CREATE", false},
+		{"no box left", "CONTAINER_STATE_ERROR", "remote", "", "GET,DRYRUN,DELETE,GET,CREATE", false},
+		{"box on another backend", "CONTAINER_STATE_ERROR", "remote", "other", "GET,DRYRUN,DELETE,GET,CREATE", true},
+		{"create in flight, box on another backend", "CONTAINER_STATE_CREATING", "remote", "other", "GET,DRYRUN,DELETE,GET,CREATE", true},
+		{"no backend named", "CONTAINER_STATE_ERROR", "", "remote", "GET,DRYRUN,DELETE,CREATE", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newFakeForceDaemon(t)
+			d.state, d.peerBox = tc.state, tc.peerBox
+			aimCreateAt(t, tc.target)
 
-	if err := forceCreateAgainst(t, d); err != nil {
-		t.Fatalf("runCreate = %v", err)
+			if err := forceCreateAgainst(t, d); err != nil {
+				t.Fatalf("runCreate = %v", err)
+			}
+			if got := d.sequence(); got != tc.want {
+				t.Fatalf("daemon saw %q, want %s", got, tc.want)
+			}
+			if got := d.boxPresent(); got != tc.boxRemains {
+				t.Fatalf("box still there = %v, want %v", got, tc.boxRemains)
+			}
+		})
 	}
-	if got := d.sequence(); got != "GET,DRYRUN,DELETE,GET,DELETE,CREATE" {
-		t.Fatalf("daemon saw %q, want GET,DRYRUN,DELETE,GET,DELETE,CREATE", got)
+}
+
+// A box whose backend the daemon does not report may be anywhere: it is not
+// deleted.
+func TestDeleteBoxLeftOnTarget_UnknownBackendIsNotDeleted(t *testing.T) {
+	b := &boxOnUnknownBackend{}
+	if err := deleteBoxLeftOnTarget(b, "alice", "remote"); err != nil {
+		t.Fatalf("deleteBoxLeftOnTarget = %v", err)
 	}
-	if d.boxPresent() {
-		t.Fatal("the peer's box was still there after create --force")
+	if b.deletes != 0 {
+		t.Fatalf("deletes sent = %d, want 0", b.deletes)
 	}
+}
+
+type boxOnUnknownBackend struct{ deletes int }
+
+func (b *boxOnUnknownBackend) GetContainer(string) (*incus.ContainerInfo, error) {
+	return &incus.ContainerInfo{Name: "alice-container", State: "CONTAINER_STATE_RUNNING"}, nil
+}
+
+func (b *boxOnUnknownBackend) DeleteContainerOn(string, string, bool) (*pb.DeleteContainerResponse, error) {
+	b.deletes++
+	return &pb.DeleteContainerResponse{}, nil
+}
+
+// When the peer's box cannot be read or deleted, nothing is created, and the
+// error says that the unfinished create is gone.
+func TestRunCreate_ForceStopsWhenThePeersBoxCannotBeCleared(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		failReread, failNamed bool
+		want                  string
+	}{
+		{"read", true, false, "GET,DRYRUN,DELETE,GET"},
+		{"delete", false, true, "GET,DRYRUN,DELETE,GET,DELETE@remote"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newFakeForceDaemon(t)
+			d.state, d.peerBox = "CONTAINER_STATE_ERROR", "remote"
+			d.failReread, d.failNamed = tc.failReread, tc.failNamed
+			aimCreateAt(t, "remote")
+
+			err := forceCreateAgainst(t, d)
+			if err == nil || !strings.Contains(err.Error(), "unfinished create of 'alice' was deleted") {
+				t.Fatalf("runCreate = %v, want an error that says what was deleted", err)
+			}
+			if got := d.sequence(); got != tc.want {
+				t.Fatalf("daemon saw %q, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func aimCreateAt(t *testing.T, backendID string) {
+	t.Helper()
+	saved := createBackendID
+	t.Cleanup(func() { createBackendID = saved })
+	createBackendID = backendID
 }
 
 // With no existing box there is nothing to protect: no pre-flight round trip,

@@ -413,7 +413,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		}
 
 		// Check if container exists
-		var containerExists, failedCreate bool
+		var containerExists, failedCreate, inFlight bool
 		var deleteFrom string // see forceDeleteBackend
 		if httpMode && serverAddr != "" {
 			// Remote mode via HTTP
@@ -428,6 +428,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				return err
 			}
 			containerExists, failedCreate = existsForForce(info, getErr)
+			inFlight = containerExists && stillProvisioning(info)
 			deleteFrom = forceDeleteBackend(info, createBackendID)
 		} else if serverAddr != "" {
 			// Remote mode via gRPC
@@ -442,6 +443,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				return err
 			}
 			containerExists, failedCreate = existsForForce(info, getErr)
+			inFlight = containerExists && stillProvisioning(info)
 			deleteFrom = forceDeleteBackend(info, createBackendID)
 		} else {
 			// Local mode via Incus
@@ -479,6 +481,11 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				if err := forceDeleteOutcome(username, failedCreate, resp, delErr); err != nil {
 					return err
 				}
+				if leavesPeerBox(failedCreate, inFlight, deleteFrom, createBackendID) {
+					if err := deleteBoxLeftOnTarget(httpClient, username, createBackendID); err != nil {
+						return err
+					}
+				}
 			} else if serverAddr != "" {
 				// Remote mode via gRPC
 				grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
@@ -491,20 +498,15 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				if err := forceDeleteOutcome(username, failedCreate, resp, delErr); err != nil {
 					return err
 				}
+				if leavesPeerBox(failedCreate, inFlight, deleteFrom, createBackendID) {
+					if err := deleteBoxLeftOnTarget(grpcClient, username, createBackendID); err != nil {
+						return err
+					}
+				}
 			} else {
 				// Local mode via Incus
 				if err := deleteLocal(username, true); err != nil {
 					return fmt.Errorf("failed to delete existing container: %w", err)
-				}
-			}
-
-			// A delete of a failed create stays on this daemon and can leave a
-			// box of the same user on a peer (#4793). Aimed at that peer,
-			// create --force must remove the box that is still there, or the
-			// peer refuses the create (#4811).
-			if failedCreate && createBackendID != "" && serverAddr != "" {
-				if err := deletePeerBoxLeftByFailedCreate(username); err != nil {
-					return err
 				}
 			}
 
