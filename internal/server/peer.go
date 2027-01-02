@@ -1030,12 +1030,12 @@ type UnreachablePeer struct {
 // containers" instead of the two looking identical (#1902).
 // Each container gets a backend_id field set to the peer's ID.
 func (p *PeerPool) ListContainers(authToken string) ([]incus.ContainerInfo, []UnreachablePeer) {
-	return p.listContainersExcept(authToken, "")
+	return p.listContainersExcept(context.Background(), authToken, "")
 }
 
 // listContainersExcept is ListContainers without the peer skipID: that peer is
 // neither asked nor reported unreachable.
-func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.ContainerInfo, []UnreachablePeer) {
+func (p *PeerPool) listContainersExcept(ctx context.Context, authToken, skipID string) ([]incus.ContainerInfo, []UnreachablePeer) {
 	peers := slices.DeleteFunc(p.Peers(), func(pc *PeerClient) bool { return pc.ID == skipID })
 	if len(peers) == 0 {
 		return nil, nil
@@ -1062,7 +1062,7 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 		wg.Add(1)
 		go func(pc *PeerClient) {
 			defer wg.Done()
-			containers, code, err := pc.fetchContainersStatus(authToken)
+			containers, code, err := pc.fetchContainersStatus(ctx, authToken)
 			if err == nil && code != http.StatusOK {
 				err = fmt.Errorf("answered with status %d", code)
 			}
@@ -1098,19 +1098,19 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 // and ClamAV requests look on the peers before this daemon, so a peer that
 // answers every call with 401 must not fail them.
 func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, error) {
-	containers, _, err := pc.fetchContainersStatus(authToken)
+	containers, _, err := pc.fetchContainersStatus(context.Background(), authToken)
 	return containers, err
 }
 
 // fetchContainersStatus is fetchContainers with the answer's HTTP status.
-func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.ContainerInfo, int, error) {
+func (pc *PeerClient) fetchContainersStatus(ctx context.Context, authToken string) ([]incus.ContainerInfo, int, error) {
 	// Addr includes proxy path, e.g. "10.130.0.13:8888/peer/tunnel-node-a-gpu"
 	url := fmt.Sprintf("%s://%s/v1/containers", pc.urlScheme(), pc.address())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, 0, err
 	}

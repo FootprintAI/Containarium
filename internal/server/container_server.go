@@ -960,7 +960,10 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// Listed before the create is sent: a box that appears after
 			// that is not older than it (#4790). Every forwarded create
 			// lists, as a Box CR peer answers CREATING without async.
-			listedBefore := s.otherPeersListing(authToken, req.Username, peer.ID)
+			listedBefore := s.otherPeersListing(ctx, authToken, req.Username, peer.ID)
+			if err := ctx.Err(); err != nil {
+				return nil, status.FromContextError(err).Err()
+			}
 			// Numbered before the call: a create of this user sent while
 			// this one is in flight is newer, whichever answers first.
 			seq := s.nextForwardedCreationSeq()

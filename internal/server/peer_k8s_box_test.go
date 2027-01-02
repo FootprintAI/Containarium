@@ -325,10 +325,10 @@ func TestListedBox_KubernetesBoxAlsoRelayed(t *testing.T) {
 // What the peers listed before a create decides which box is older.
 func TestOtherPeersListing_KubernetesBox(t *testing.T) {
 	s, _ := frontOf(t, `{"containers":[`+k8sAlice+`]}`)
-	if got := s.otherPeersListing("", "alice", "other"); !slices.Equal(got, []string{"remote"}) {
+	if got := s.otherPeersListing(t.Context(), "", "alice", "other"); !slices.Equal(got, []string{"remote"}) {
 		t.Errorf("alice's box is listed by %q, want [remote]", got)
 	}
-	if got := s.otherPeersListing("", "bob", "other"); len(got) != 0 {
+	if got := s.otherPeersListing(t.Context(), "", "bob", "other"); len(got) != 0 {
 		t.Errorf("bob's box is listed by %q, want none", got)
 	}
 }

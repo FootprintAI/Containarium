@@ -88,8 +88,8 @@ func (s *ContainerServer) olderBoxBackends(rec *forwardedCreation) []string {
 // otherPeersListing returns the peers other than target that list username's
 // box. target is not listed: its box is the create's own. A peer that cannot be
 // listed is left out.
-func (s *ContainerServer) otherPeersListing(authToken, username, target string) []string {
-	containers, _ := s.peerPool.listContainersExcept(authToken, target)
+func (s *ContainerServer) otherPeersListing(ctx context.Context, authToken, username, target string) []string {
+	containers, _ := s.peerPool.listContainersExcept(ctx, authToken, target)
 	var ids []string
 	for i := range containers {
 		if listedBoxIsOf(&containers[i], username) {
