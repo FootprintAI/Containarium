@@ -209,3 +209,4 @@ We thank the following people for responsibly reporting vulnerabilities.
 | 2026-09-16 | Furkan Arslan | [GHSA-vmxr-r78x-mprm](https://github.com/FootprintAI/Containarium/security/advisories/GHSA-vmxr-r78x-mprm) | Medium | Egress proxy tenant-ownership check |
 | 2026-12-24 | Erlend Røsvik | [GHSA-3673-w374-9hv9](https://github.com/FootprintAI/Containarium/security/advisories/GHSA-3673-w374-9hv9) | Medium | Tracker connection destination restriction |
 | 2026-12-24 | Erlend Røsvik | [GHSA-934f-h4j5-gf2x](https://github.com/FootprintAI/Containarium/security/advisories/GHSA-934f-h4j5-gf2x) | High | Threat-detection finding ownership check |
+| 2026-12-30 | [Qedix by Qohere](https://qedix.qohere.ai) (@qedix) | [GHSA-h999-39vq-g6g9](https://github.com/FootprintAI/Containarium/security/advisories/GHSA-h999-39vq-g6g9) | Medium | Route listing tenant scoping |
