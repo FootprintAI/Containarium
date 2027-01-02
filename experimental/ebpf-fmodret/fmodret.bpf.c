@@ -52,6 +52,8 @@
 #define PROT_READ        1
 #define PROT_EXEC        4
 #define READ_IMPLIES_EXEC 0x0400000 /* a task personality flag */
+#define MNT_NOEXEC       0x04 /* vfsmount mnt_flags */
+#define SB_I_NOEXEC      0x02 /* super_block s_iflags */
 /* deny_inodes value: which operations are refused on the listed file. */
 #define OP_OPEN      1
 #define OP_EXEC      2
@@ -59,9 +61,11 @@
 #define EVENT_WINDOW_NS 100000000ULL /* one event per (cgroup, inode, hook) per 100 ms */
 #define RING_BYTES      (1 << 18)
 
-struct super_block { __u32 s_dev; } __attribute__((preserve_access_index));
+struct super_block { __u32 s_dev; unsigned long s_iflags; } __attribute__((preserve_access_index));
+struct vfsmount { int mnt_flags; struct super_block *mnt_sb; } __attribute__((preserve_access_index));
+struct path { struct vfsmount *mnt; } __attribute__((preserve_access_index));
 struct inode { struct super_block *i_sb; unsigned long i_ino; } __attribute__((preserve_access_index));
-struct file { unsigned int f_mode; struct inode *f_inode; } __attribute__((preserve_access_index));
+struct file { unsigned int f_mode; struct inode *f_inode; struct path f_path; } __attribute__((preserve_access_index));
 struct linux_binprm { struct file *file; } __attribute__((preserve_access_index));
 struct mm_struct { struct file *exe_file; } __attribute__((preserve_access_index));
 struct task_struct { struct mm_struct *mm; unsigned int personality; } __attribute__((preserve_access_index));
@@ -271,16 +275,19 @@ int BPF_PROG(deny_exec, struct linux_binprm *bprm, int ret)
 
 // Whether security_mmap_file's caller will get an executable mapping. That
 // function is given the protection asked for; under READ_IMPLIES_EXEC the kernel
-// adds PROT_EXEC to a read mapping itself. The other hooks below are handed the
-// protection after that adjustment.
-static __always_inline bool maps_executable(unsigned long prot)
+// adds PROT_EXEC to a read mapping itself, except on a noexec mount (mmap_prot).
+// The other hooks below are handed the protection after that adjustment.
+static __always_inline bool maps_executable(struct file *file, unsigned long prot)
 {
 	if (prot & PROT_EXEC)
 		return true;
 	if (!(prot & PROT_READ))
 		return false;
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
-	return BPF_CORE_READ(task, personality) & READ_IMPLIES_EXEC;
+	if (!(BPF_CORE_READ(task, personality) & READ_IMPLIES_EXEC))
+		return false;
+	return !(BPF_CORE_READ(file, f_path.mnt, mnt_flags) & MNT_NOEXEC) &&
+	       !(BPF_CORE_READ(file, f_path.mnt, mnt_sb, s_iflags) & SB_I_NOEXEC);
 }
 
 // Execute permission added to an existing mapping is the same act as mapping the
@@ -300,7 +307,7 @@ int BPF_PROG(deny_mmap, struct file *file, unsigned long prot, unsigned long fla
 {
 	if (ret)
 		return ret;
-	if (!file || !maps_executable(prot))
+	if (!file || !maps_executable(file, prot))
 		return 0; // anonymous, or not executable
 	return decide(file, HOOK_MMAP);
 }

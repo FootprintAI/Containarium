@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -23,6 +24,9 @@ const (
 	// Shared anonymous memory has a kernel-made file behind it.
 	mapProtectShared = "protect-shared"
 	mapImplied       = "implied" // map a file read-only under READ_IMPLIES_EXEC
+
+	// The same on a noexec mount, where the kernel adds no execute permission.
+	mapImpliedNoexec = "implied-noexec"
 
 	readImpliesExec = 0x0400000
 )
@@ -62,7 +66,7 @@ func mapHelper(op, path string) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	if op == mapImplied {
+	if op == mapImplied || op == mapImpliedNoexec {
 		// The personality is per thread: stay on the one that sets it.
 		runtime.LockOSThread()
 		if _, _, errno := unix.Syscall(unix.SYS_PERSONALITY, readImpliesExec, 0, 0); errno != 0 {
@@ -78,17 +82,25 @@ func mapHelper(op, path string) error {
 		if err := unix.Mprotect(mem, unix.PROT_READ|unix.PROT_EXEC); err != nil {
 			return fmt.Errorf("mprotect: %w", err)
 		}
-	case mapImplied:
+	case mapImplied, mapImpliedNoexec:
 		maps, err := os.ReadFile("/proc/self/maps")
 		if err != nil {
 			return err
 		}
 		for _, line := range strings.Split(string(maps), "\n") {
-			if strings.HasSuffix(line, path) && strings.Contains(line, " r-xp ") {
-				return nil
+			if !strings.HasSuffix(line, path) {
+				continue
 			}
+			want := " r-xp "
+			if op == mapImpliedNoexec {
+				want = " r--p "
+			}
+			if !strings.Contains(line, want) {
+				return fmt.Errorf("mapping is not%s: %q", want, line)
+			}
+			return nil
 		}
-		return errors.New("the read mapping did not become executable, so this proves nothing")
+		return errors.New("the mapping is not listed, so this proves nothing")
 	default:
 		return fmt.Errorf("unknown helper operation %q", op)
 	}
@@ -176,4 +188,16 @@ func TestFilePolicy_AllowListRefusesAReadMappingThatImpliesExec(t *testing.T) {
 	}
 	box.refused(t, cg, mapImplied, copied, "mmap")
 	box.allowed(t, nil, mapImplied, copied)
+
+	// Nothing becomes executable on a noexec mount, so there is nothing to refuse.
+	noexec := t.TempDir()
+	if err := unix.Mount("tmpfs", noexec, "tmpfs", unix.MS_NOEXEC, ""); err != nil {
+		t.Fatalf("mount a noexec tmpfs: %v", err)
+	}
+	t.Cleanup(func() { _ = unix.Unmount(noexec, unix.MNT_DETACH) })
+	data := filepath.Join(noexec, "data")
+	if err := os.WriteFile(data, []byte("not a program\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	box.allowed(t, cg, mapImpliedNoexec, data)
 }
