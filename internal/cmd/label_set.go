@@ -79,7 +79,7 @@ func setLabelsRemoteHTTP(username string, labels map[string]string) error {
 	// Get container first to verify it exists
 	_, err = httpClient.GetContainer(username)
 	if err != nil {
-		return fmt.Errorf("container %q not found: %w", username, err)
+		return formatContainerReadErr(username, err)
 	}
 
 	// Set labels via HTTP API

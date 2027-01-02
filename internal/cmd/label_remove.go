@@ -53,7 +53,7 @@ func removeLabelsRemoteHTTP(username string, keys []string) error {
 	// Get container first to verify it exists
 	info, err := httpClient.GetContainer(username)
 	if err != nil {
-		return fmt.Errorf("container %q not found: %w", username, err)
+		return formatContainerReadErr(username, err)
 	}
 
 	// Find which keys exist

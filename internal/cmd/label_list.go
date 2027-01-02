@@ -76,7 +76,7 @@ func getLabelsRemoteHTTP(username string) (map[string]string, error) {
 
 	info, err := httpClient.GetContainer(username)
 	if err != nil {
-		return nil, fmt.Errorf("container %q not found: %w", username, err)
+		return nil, formatContainerReadErr(username, err)
 	}
 
 	return info.Labels, nil
