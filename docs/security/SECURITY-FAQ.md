@@ -125,7 +125,7 @@ costs you:
   GPU driver stack.
 - **Persistent, long-lived boxes** instead of ephemeral microVM
   sandboxes that reset state on every run.
-- **Self-host under Apache 2.0** — you own the isolation boundary and
+- **Self-host under MITNC-1.0** — you own the isolation boundary and
   its operational cost, rather than trusting it to a vendor's
   hypervisor fleet.
 - Lower operational and cost overhead than running a per-tenant

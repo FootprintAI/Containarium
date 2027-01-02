@@ -1,9 +1,9 @@
 # Trademark policy
 
-Containarium's source code is licensed under the Apache License 2.0 (see
-[LICENSE](LICENSE)). That licence grants broad rights to use, modify and
-redistribute the code. It does not grant rights to the project's names and
-logos: section 6 of the licence says so explicitly. This policy states what you
+Containarium's source code is licensed under the MIT + NO CLAUDE License,
+MITNC-1.0 (see [LICENSE](LICENSE)). That licence grants broad rights to use,
+modify and redistribute the code. It does not grant rights to the project's
+names and logos. This policy states what you
 may do with the names without asking, and what needs permission.
 
 The aim is simple. You are free to build on, sell support for, host, fork and
@@ -65,7 +65,7 @@ Ask first if you want to:
 
 - Calling a fork, or a build with functional changes, "Containarium". Rename
   it, and say it is based on Containarium. You keep every right under the
-  Apache licence to make and distribute it.
+  MITNC-1.0 licence to make and distribute it.
 - Using the name or logo in a way that suggests the project, FootprintAI or a
   contributor wrote, reviewed, endorses or supports your product or service.
 - A name, domain or logo that a reasonable person would mistake for the
@@ -88,9 +88,9 @@ or recolour the project's logo, and leave clear space around it.
 ## Contributions
 
 Contributing code or documentation does not give you rights in the marks, and
-does not take the project's rights from you. Under section 5 of the Apache
-License 2.0, a contribution is licensed under the same terms as the project;
-that licence covers the code, not the names.
+does not take the project's rights from you. A contribution is licensed under
+the same terms as the project, MITNC-1.0; that licence covers the code, not
+the names.
 
 ## Asking for permission, and reporting misuse
 

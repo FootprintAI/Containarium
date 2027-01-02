@@ -1,9 +1,10 @@
 Containarium
 Copyright 2025-2026 FootprintAI
 
-This product is licensed under the Apache License, Version 2.0 (see LICENSE).
-The names Containarium and Containarium Cloud are not licensed under it; see
-TRADEMARKS.md.
+This product is licensed under the MIT + NO CLAUDE License, MITNC-1.0 (see
+LICENSE). The names Containarium and Containarium Cloud are not licensed under
+it; see TRADEMARKS.md. The third-party notices below keep the licences they
+were published under.
 
 This product includes software developed by third parties. Their licences are
 recorded per module by the dependency licence check
