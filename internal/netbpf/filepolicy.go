@@ -31,6 +31,9 @@ const (
 	progFileMmap    = "deny_mmap"
 	progLSMFileMmap = "lsm_deny_mmap"
 
+	progFileMprotect    = "deny_mprotect"
+	progLSMFileMprotect = "lsm_deny_mprotect"
+
 	mapFileWatched = "watched_cgroups"
 	mapFileDeny    = "deny_inodes"
 	mapFileAllow   = "allow_exes"
@@ -374,12 +377,12 @@ func ActiveFileHookPath() FileHookPath {
 
 func fileHookPrograms(p FileHookPath) []string {
 	if p == FileHookPathBPFLSM {
-		return []string{progLSMFileOpen, progLSMFileExec, progLSMFileMmap}
+		return []string{progLSMFileOpen, progLSMFileExec, progLSMFileMmap, progLSMFileMprotect}
 	}
-	return []string{progFileOpen, progFileExec, progFileMmap}
+	return []string{progFileOpen, progFileExec, progFileMmap, progFileMprotect}
 }
 
-// LoadFilePolicyFromBytes loads the object and attaches both hooks through the
+// LoadFilePolicyFromBytes loads the object and attaches its hooks through the
 // path this kernel's LSM list selects, falling back to fmod_ret if BPF-LSM is
 // selected but cannot be loaded or attached. Anything
 // that fails (no BTF, no fmod_ret support, verifier rejection) returns an error
